@@ -288,7 +288,7 @@ export function ModalPagamento({
             </div>
             <div className="text-right">
               <span className="text-xl font-bold font-display text-[#F0DFA8]">
-                R$ {Number(bookingData.amount || 1).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                R$ {Number(pixData?.amount || bookingData.amount || 1).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
               </span>
             </div>
           </div>

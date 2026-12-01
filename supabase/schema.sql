@@ -92,33 +92,91 @@ ALTER TABLE discount_coupons ENABLE ROW LEVEL SECURITY;
 ALTER TABLE admin_notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE system_settings ENABLE ROW LEVEL SECURITY;
 
--- 9. Políticas de Segurança (Políticas públicas para consulta e gestão)
-DROP POLICY IF EXISTS "Permitir leitura pública de blocked_dates" ON blocked_dates;
-CREATE POLICY "Permitir leitura pública de blocked_dates" ON blocked_dates FOR SELECT USING (true);
-DROP POLICY IF EXISTS "Permitir gravação de blocked_dates" ON blocked_dates;
-CREATE POLICY "Permitir gravação de blocked_dates" ON blocked_dates FOR ALL USING (true);
+-- 9. Administradores e vistas públicas
+-- 9.1 Lista de e-mails com acesso ao painel administrativo
+CREATE TABLE IF NOT EXISTS admin_users (
+  email TEXT PRIMARY KEY CHECK (email = lower(email)),
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+ALTER TABLE admin_users ENABLE ROW LEVEL SECURITY; -- sem políticas: ninguém lê pelo site
 
-DROP POLICY IF EXISTS "Permitir leitura pública de pending_dates" ON pending_dates;
-CREATE POLICY "Permitir leitura pública de pending_dates" ON pending_dates FOR SELECT USING (true);
-DROP POLICY IF EXISTS "Permitir gravação de pending_dates" ON pending_dates;
-CREATE POLICY "Permitir gravação de pending_dates" ON pending_dates FOR ALL USING (true);
+INSERT INTO admin_users (email) VALUES ('chacarasantafeadmin@gmail.com')
+ON CONFLICT (email) DO NOTHING;
 
-DROP POLICY IF EXISTS "Permitir leitura de booking_requests" ON booking_requests;
-CREATE POLICY "Permitir leitura de booking_requests" ON booking_requests FOR SELECT USING (true);
-DROP POLICY IF EXISTS "Permitir inserção e atualização de booking_requests" ON booking_requests;
-CREATE POLICY "Permitir inserção e atualização de booking_requests" ON booking_requests FOR ALL USING (true);
+-- 9.2 Função que diz se o usuário logado é administrador
+CREATE OR REPLACE FUNCTION public.is_admin()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.admin_users
+    WHERE email = lower(coalesce(auth.jwt() ->> 'email', ''))
+  );
+$$;
+REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_admin() TO anon, authenticated;
 
-DROP POLICY IF EXISTS "Permitir leitura de discount_coupons" ON discount_coupons;
-CREATE POLICY "Permitir leitura de discount_coupons" ON discount_coupons FOR SELECT USING (true);
-DROP POLICY IF EXISTS "Permitir gravação de discount_coupons" ON discount_coupons;
-CREATE POLICY "Permitir gravação de discount_coupons" ON discount_coupons FOR ALL USING (true);
+-- 9.3 Vistas públicas: o site vê só o necessário (sem nome, telefone ou e-mail de clientes)
+CREATE OR REPLACE VIEW public_booking_dates AS
+  SELECT date, status FROM booking_requests WHERE status IN ('pending', 'confirmed');
 
-DROP POLICY IF EXISTS "Permitir leitura de admin_notifications" ON admin_notifications;
-CREATE POLICY "Permitir leitura de admin_notifications" ON admin_notifications FOR SELECT USING (true);
-DROP POLICY IF EXISTS "Permitir gravação de admin_notifications" ON admin_notifications;
-CREATE POLICY "Permitir gravação de admin_notifications" ON admin_notifications FOR ALL USING (true);
+CREATE OR REPLACE VIEW public_pricing AS
+  SELECT pricing_config FROM system_settings WHERE id = 'general';
 
-DROP POLICY IF EXISTS "Permitir leitura de system_settings" ON system_settings;
-CREATE POLICY "Permitir leitura de system_settings" ON system_settings FOR SELECT USING (true);
-DROP POLICY IF EXISTS "Permitir gravação de system_settings" ON system_settings;
-CREATE POLICY "Permitir gravação de system_settings" ON system_settings FOR ALL USING (true);
+GRANT SELECT ON public_booking_dates, public_pricing TO anon, authenticated;
+
+-- =========================================================================
+-- 10. Políticas de Segurança (RLS)
+--  - Visitantes do site: veem datas do calendário e preços (pelas vistas acima),
+--    criam solicitações PENDENTES e o aviso de "nova solicitação" no sininho.
+--  - Administrador logado (e-mail em admin_users): acesso total.
+--  - As rotas da Vercel (webhook, PIX, cartão) usam a service_role e não passam por RLS.
+-- =========================================================================
+
+-- Remove todas as políticas antigas destas tabelas (inclusive as abertas "Permitir ...")
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT policyname, tablename FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename IN ('blocked_dates', 'pending_dates', 'booking_requests',
+                        'discount_coupons', 'admin_notifications', 'system_settings')
+  LOOP
+    EXECUTE format('DROP POLICY %I ON public.%I', r.policyname, r.tablename);
+  END LOOP;
+END $$;
+
+-- Datas bloqueadas: leitura pública, alteração só do admin
+CREATE POLICY "publico_le_datas_bloqueadas" ON blocked_dates FOR SELECT USING (true);
+CREATE POLICY "admin_gerencia_datas_bloqueadas" ON blocked_dates FOR ALL TO authenticated
+  USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+-- Datas pendentes: leitura pública, visitante pode marcar ao iniciar reserva, admin gerencia
+CREATE POLICY "publico_le_datas_pendentes" ON pending_dates FOR SELECT USING (true);
+CREATE POLICY "publico_marca_data_pendente" ON pending_dates FOR INSERT TO anon, authenticated WITH CHECK (true);
+CREATE POLICY "admin_gerencia_datas_pendentes" ON pending_dates FOR ALL TO authenticated
+  USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+-- Reservas: visitante só CRIA solicitação pendente (não lê nem altera); admin gerencia
+CREATE POLICY "publico_cria_solicitacao" ON booking_requests FOR INSERT TO anon, authenticated
+  WITH CHECK (status = 'pending' AND payment_id IS NULL AND payment_status IS NULL);
+CREATE POLICY "admin_gerencia_reservas" ON booking_requests FOR ALL TO authenticated
+  USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+-- Cupons: só admin (o site valida cupons pela rota /api/coupons/validate)
+CREATE POLICY "admin_gerencia_cupons" ON discount_coupons FOR ALL TO authenticated
+  USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+-- Sininho: visitante só cria o aviso de nova solicitação; admin lê e gerencia
+CREATE POLICY "publico_cria_aviso_solicitacao" ON admin_notifications FOR INSERT TO anon, authenticated
+  WITH CHECK (type = 'booking_pending' AND is_read = false);
+CREATE POLICY "admin_gerencia_notificacoes" ON admin_notifications FOR ALL TO authenticated
+  USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+-- Configurações (preços e contatos): só admin (o site lê preços pela vista public_pricing)
+CREATE POLICY "admin_gerencia_configuracoes" ON system_settings FOR ALL TO authenticated
+  USING (public.is_admin()) WITH CHECK (public.is_admin());

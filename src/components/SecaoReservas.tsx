@@ -86,7 +86,7 @@ export function SecaoReservas() {
     setCouponFeedback(null);
 
     try {
-      const res = await validateCoupon(couponInput, subtotalPrice);
+      const res = await validateCoupon(couponInput, subtotalPrice, { eventType: tipoEvento, guests: convidados });
       if (res.valid) {
         setAppliedCoupon(res.coupon?.code || couponInput.toUpperCase());
         setDiscountAmount(res.discountAmount);
@@ -126,7 +126,8 @@ export function SecaoReservas() {
       const [resBlocked, resPending, resRequests] = await Promise.all([
         supabase.from("blocked_dates").select("date"),
         supabase.from("pending_dates").select("date"),
-        supabase.from("booking_requests").select("date, status"),
+        // Vista pública: apenas data e status (sem nome, telefone ou e-mail dos clientes)
+        supabase.from("public_booking_dates").select("date, status"),
       ]);
 
       const bList = (resBlocked.data || []).map((d: any) => d.date?.trim()).filter(Boolean);
@@ -227,12 +228,15 @@ export function SecaoReservas() {
       // Salva no Supabase se configurado
       if (isSupabaseConfigured) {
         // Marca como pendente na tabela de datas
-        await supabase.from("pending_dates").upsert({ date: dateStr });
+        await supabase.from("pending_dates").upsert({ date: dateStr }, { onConflict: "date", ignoreDuplicates: true });
 
-        // Insere o pedido com os valores calculados e cupom
-        const { data: bookingData, error: bookingErr } = await supabase
+        // Insere o pedido (o ID é gerado aqui porque visitantes não podem ler a tabela de reservas).
+        // O valor definitivo é recalculado pelo servidor ao gerar o pagamento.
+        const newBookingId = crypto.randomUUID();
+        const { error: bookingErr } = await supabase
           .from("booking_requests")
           .insert({
+            id: newBookingId,
             name: nome,
             whatsapp,
             email: email.trim() || null,
@@ -244,13 +248,12 @@ export function SecaoReservas() {
             original_amount: subtotalPrice,
             discount_amount: discountAmount,
             coupon_code: appliedCoupon || null
-          })
-          .select("id")
-          .single();
+          });
 
-        if (bookingData?.id) {
-          bookingId = bookingData.id;
+        if (bookingErr) {
+          throw new Error(bookingErr.message);
         }
+        bookingId = newBookingId;
 
         // Emite notificação interna no sininho do painel administrativo
         createNotification({
@@ -301,7 +304,7 @@ export function SecaoReservas() {
 
     try {
       if (isSupabaseConfigured) {
-        await supabase.from("pending_dates").upsert({ date: dateStr });
+        await supabase.from("pending_dates").upsert({ date: dateStr }, { onConflict: "date", ignoreDuplicates: true });
         await supabase.from("booking_requests").insert({
           name: nome,
           whatsapp,

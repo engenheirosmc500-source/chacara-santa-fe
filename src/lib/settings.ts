@@ -128,11 +128,11 @@ export async function getPricingConfig(): Promise<PricingConfig> {
   if (!isSupabaseConfigured) return fallback;
 
   try {
-    const { data, error } = await supabase
-      .from("system_settings")
+    // Vista pública que expõe apenas a tabela de preços (contatos ficam protegidos)
+    const { data } = await supabase
+      .from("public_pricing")
       .select("pricing_config")
-      .eq("id", "general")
-      .single();
+      .maybeSingle();
 
     if (data?.pricing_config) {
       localStorage.setItem("santafe_pricing", JSON.stringify(data.pricing_config));
@@ -325,13 +325,14 @@ export async function toggleCouponActive(id: string, isActive: boolean): Promise
   }
 }
 
-// 9. Validar Cupom de Desconto
+// 9. Validar Cupom de Desconto (no servidor: a lista de cupons não fica exposta no site)
 export async function validateCoupon(
   code: string,
-  currentAmount: number
+  currentAmount: number,
+  context?: { eventType: string; guests: string }
 ): Promise<{
   valid: boolean;
-  coupon?: DiscountCoupon;
+  coupon?: Pick<DiscountCoupon, "code">;
   discountAmount: number;
   finalAmount: number;
   message: string;
@@ -341,54 +342,23 @@ export async function validateCoupon(
     return { valid: false, discountAmount: 0, finalAmount: currentAmount, message: "Digite um código de cupom." };
   }
 
-  const coupons = await getCoupons();
-  const found = coupons.find((c) => c.code === cleanCode);
-
-  if (!found) {
-    return { valid: false, discountAmount: 0, finalAmount: currentAmount, message: "Cupom inválido ou não encontrado." };
-  }
-
-  if (!found.is_active) {
-    return { valid: false, discountAmount: 0, finalAmount: currentAmount, message: "Este cupom foi desativado." };
-  }
-
-  if (found.expires_at) {
-    const expDate = new Date(found.expires_at);
-    if (new Date() > expDate) {
-      return { valid: false, discountAmount: 0, finalAmount: currentAmount, message: "Este cupom já expirou." };
-    }
-  }
-
-  if (found.max_uses && found.used_count >= found.max_uses) {
-    return { valid: false, discountAmount: 0, finalAmount: currentAmount, message: "Limite de utilizações deste cupom atingido." };
-  }
-
-  if (found.min_amount && currentAmount < found.min_amount) {
+  try {
+    const res = await fetch("/api/coupons/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: cleanCode, eventType: context?.eventType, guests: context?.guests })
+    });
+    const data = await res.json();
     return {
-      valid: false,
-      discountAmount: 0,
-      finalAmount: currentAmount,
-      message: `Este cupom é válido apenas para reservas a partir de R$ ${Number(found.min_amount).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}.`
+      valid: Boolean(data.valid),
+      coupon: data.valid ? { code: data.code } : undefined,
+      discountAmount: Number(data.discountAmount || 0),
+      finalAmount: Number(data.finalAmount ?? currentAmount),
+      message: data.message || (data.valid ? "Cupom aplicado." : "Cupom inválido.")
     };
+  } catch (e) {
+    return { valid: false, discountAmount: 0, finalAmount: currentAmount, message: "Erro ao validar cupom. Tente novamente." };
   }
-
-  let discount = 0;
-  if (found.discount_type === "percentage") {
-    discount = (currentAmount * Number(found.discount_value)) / 100;
-  } else {
-    discount = Number(found.discount_value);
-  }
-
-  if (discount > currentAmount) discount = currentAmount;
-  const final = Math.max(1, currentAmount - discount); // Mercado Pago exige ao menos R$ 1,00
-
-  return {
-    valid: true,
-    coupon: found,
-    discountAmount: Math.round(discount * 100) / 100,
-    finalAmount: Math.round(final * 100) / 100,
-    message: `Cupom ${found.code} aplicado com sucesso! Desconto de R$ ${discount.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}.`
-  };
 }
 
 // 10. Notificações do Sininho

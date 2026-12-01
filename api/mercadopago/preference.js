@@ -1,3 +1,5 @@
+import { priceAndLockBooking } from '../_lib/pricing.js';
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -13,6 +15,16 @@ export default async function handler(req, res) {
         missingToken: true
       });
     }
+
+    // Preço oficial calculado no servidor (o valor enviado pelo navegador é ignorado)
+    const locked = await priceAndLockBooking(data.bookingId);
+    if (!locked) {
+      return res.status(409).json({
+        error: 'Reserva não encontrada ou já processada. Atualize a página e faça a solicitação novamente.'
+      });
+    }
+    const amount = locked.price.finalAmount;
+    const bookingEmail = locked.booking.email || data.email;
 
     const host = req.headers['x-forwarded-host'] || req.headers.host;
     const proto = req.headers['x-forwarded-proto'] || 'https';
@@ -30,7 +42,7 @@ export default async function handler(req, res) {
         {
           id: `reserva-${data.bookingId || Date.now()}`,
           title: data.title || `Reserva Chácara Santa Fé - ${data.date}`,
-          unit_price: Number(data.amount || process.env.RESERVATION_AMOUNT || 1),
+          unit_price: amount,
           quantity: 1,
           currency_id: 'BRL',
           description: `Reserva para evento: ${data.eventType || 'Evento'} - ${data.guests || 'Convidados'}`
@@ -39,7 +51,7 @@ export default async function handler(req, res) {
       payer: {
         name: firstName,
         surname: lastName,
-        email: data.email || (cleanPhone ? `cliente${cleanPhone}@gmail.com` : 'cliente@chacarasantafe.com.br'),
+        email: bookingEmail || (cleanPhone ? `cliente${cleanPhone}@gmail.com` : 'cliente@chacarasantafe.com.br'),
         phone: {
           area_code: cleanPhone.length >= 10 ? cleanPhone.slice(0, 2) : '62',
           number: cleanPhone.length >= 10 ? cleanPhone.slice(2) : cleanPhone
@@ -55,7 +67,7 @@ export default async function handler(req, res) {
         pending: `${origin}/reserva-confirmada?booking_id=${data.bookingId}&date=${data.date}&name=${encodeURIComponent(data.name || '')}&status=pending`,
         failure: `${origin}/reserva-confirmada?booking_id=${data.bookingId}&date=${data.date}&name=${encodeURIComponent(data.name || '')}&status=failure`
       },
-      external_reference: data.bookingId || String(Date.now()),
+      external_reference: locked.booking.id,
       statement_descriptor: 'CHACARA SANTA FE'
     };
 

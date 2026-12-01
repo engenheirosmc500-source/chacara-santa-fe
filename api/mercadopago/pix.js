@@ -1,3 +1,5 @@
+import { priceAndLockBooking } from '../_lib/pricing.js';
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -14,6 +16,16 @@ export default async function handler(req, res) {
       });
     }
 
+    // Preço oficial calculado no servidor (o valor enviado pelo navegador é ignorado)
+    const locked = await priceAndLockBooking(data.bookingId);
+    if (!locked) {
+      return res.status(409).json({
+        error: 'Reserva não encontrada ou já processada. Atualize a página e faça a solicitação novamente.'
+      });
+    }
+    const amount = locked.price.finalAmount;
+    const bookingEmail = locked.booking.email || data.email;
+
     const host = req.headers['x-forwarded-host'] || req.headers.host;
     const proto = req.headers['x-forwarded-proto'] || 'https';
     const origin = `${proto}://${host}`;
@@ -26,15 +38,15 @@ export default async function handler(req, res) {
 
     // Cria o pagamento PIX diretamente na API do Mercado Pago
     const paymentPayload = {
-      transaction_amount: Number(data.amount || process.env.RESERVATION_AMOUNT || 1),
+      transaction_amount: amount,
       description: data.title || `Reserva Chácara Santa Fé - ${data.date}`,
       payment_method_id: 'pix',
       payer: {
-        email: data.email || 'contato@chacarasantafe.com.br',
+        email: bookingEmail || 'contato@chacarasantafe.com.br',
         first_name: firstName,
         last_name: lastName
       },
-      external_reference: data.bookingId || String(Date.now()),
+      external_reference: locked.booking.id,
       notification_url: `${origin}/api/mercadopago/webhook`
     };
 

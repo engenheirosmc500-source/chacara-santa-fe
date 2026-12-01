@@ -81,8 +81,11 @@ interface BookingRequest {
 }
 
 export function AdminPage() {
+  const [loginEmail, setLoginEmail] = useState("");
   const [password, setPassword] = useState("");
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState("");
 
   // Modo Escuro
@@ -157,29 +160,60 @@ export function AdminPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [statusFeedback, setStatusFeedback] = useState<{ text: string; type: "success" | "error" } | null>(null);
 
-  // Senha do painel configurável
-  const ADMIN_PASSWORD = import.meta.env.VITE_ADMIN_PASSWORD || "santafe123";
+  // Login do painel via Supabase Auth: a senha é conferida no servidor do Supabase
+  // e só e-mails cadastrados na tabela admin_users têm acesso aos dados.
+  const checkIsAdmin = async (): Promise<boolean> => {
+    const { data, error } = await supabase.rpc("is_admin");
+    return !error && data === true;
+  };
 
   useEffect(() => {
-    if (sessionStorage.getItem("admin-authenticated") === "true") {
-      setIsAuthenticated(true);
-    }
+    let active = true;
+    supabase.auth.getSession().then(async ({ data }) => {
+      if (data.session && (await checkIsAdmin())) {
+        if (active) setIsAuthenticated(true);
+      }
+      if (active) setAuthChecked(true);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") setIsAuthenticated(false);
+    });
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
   }, []);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (password === ADMIN_PASSWORD) {
+    setLoginError("");
+    setIsLoggingIn(true);
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: loginEmail.trim(),
+        password
+      });
+      if (error) {
+        setLoginError("E-mail ou senha incorretos.");
+        return;
+      }
+      if (!(await checkIsAdmin())) {
+        await supabase.auth.signOut();
+        setLoginError("Este e-mail não tem permissão de administrador.");
+        return;
+      }
+      setPassword("");
       setIsAuthenticated(true);
-      sessionStorage.setItem("admin-authenticated", "true");
-      setLoginError("");
-    } else {
-      setLoginError("Senha incorreta. A senha padrão inicial é 'santafe123'.");
+    } catch {
+      setLoginError("Não foi possível conectar. Verifique sua internet e tente novamente.");
+    } finally {
+      setIsLoggingIn(false);
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    await supabase.auth.signOut();
     setIsAuthenticated(false);
-    sessionStorage.removeItem("admin-authenticated");
   };
 
   // Carrega todas as informações
@@ -441,7 +475,11 @@ export function AdminPage() {
   const handleTestExternalChannels = async () => {
     setIsTestingChannels(true);
     try {
-      const res = await fetch("/api/notifications/test", { method: "POST" });
+      const { data: sessionData } = await supabase.auth.getSession();
+      const res = await fetch("/api/notifications/test", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${sessionData.session?.access_token || ""}` }
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         showFeedback(data.error || "Erro ao testar o e-mail. Esta função só funciona no site publicado (Vercel).", "error");
@@ -611,6 +649,14 @@ export function AdminPage() {
   };
 
   // Tela de Login
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[#07150F] flex items-center justify-center">
+        <RefreshCw className="w-6 h-6 text-[#D4A72C] animate-spin" />
+      </div>
+    );
+  }
+
   if (!isAuthenticated) {
     return (
       <div className="min-h-screen bg-[#07150F] flex items-center justify-center p-4">
@@ -624,7 +670,7 @@ export function AdminPage() {
               Painel do Proprietário
             </h1>
             <p className="text-white/60 text-xs mt-2">
-              Digite a senha de administrador para acessar o gerenciamento
+              Entre com o e-mail e a senha de administrador
             </p>
           </div>
 
@@ -638,23 +684,35 @@ export function AdminPage() {
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="block text-xs uppercase font-semibold text-white/70 mb-1.5">
-                Senha de Acesso
+                E-mail
+              </label>
+              <input
+                type="email"
+                required
+                autoComplete="username"
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                placeholder="seu@email.com"
+                className="w-full bg-white/10 border border-white/20 rounded-xl px-4 py-3 text-white placeholder-white/30 focus:outline-none focus:border-[#D4A72C] transition-colors"
+              />
+            </div>
+            <div>
+              <label className="block text-xs uppercase font-semibold text-white/70 mb-1.5">
+                Senha
               </label>
               <input
                 type="password"
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
                 placeholder="Digite sua senha..."
                 className="w-full bg-white/10 border border-white/20 rounded-xl px-4 py-3 text-white placeholder-white/30 focus:outline-none focus:border-[#D4A72C] transition-colors"
               />
-              <span className="text-[11px] text-white/40 block mt-1.5">
-                Senha inicial padrão: <code>santafe123</code> (pode ser alterada no .env)
-              </span>
             </div>
 
-            <Button type="submit" variant="gold" className="w-full mt-2 cursor-pointer">
-              Acessar Painel
+            <Button type="submit" variant="gold" disabled={isLoggingIn} className="w-full mt-2 cursor-pointer">
+              {isLoggingIn ? "Entrando..." : "Acessar Painel"}
             </Button>
           </form>
 
