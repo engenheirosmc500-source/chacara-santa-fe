@@ -183,21 +183,21 @@ export function AdminPage() {
   };
 
   // Carrega todas as informações
-  const loadData = async () => {
+  // includeSettings: carrega preços e contatos (formulários editáveis) apenas na abertura do painel,
+  // para que a atualização automática não apague o que o administrador está digitando.
+  const loadData = async (includeSettings = false) => {
     setIsLoading(true);
 
     try {
-      // Carrega configurações de preços, cupons, notificações e contatos
-      const [pricing, loadedCoupons, loadedNotifs, contacts] = await Promise.all([
-        getPricingConfig(),
-        getCoupons(),
-        getNotifications(),
-        getContactsConfig()
-      ]);
-      setPricingConfig(pricing);
+      const [loadedCoupons, loadedNotifs] = await Promise.all([getCoupons(), getNotifications()]);
       setCoupons(loadedCoupons);
       setNotifications(loadedNotifs);
-      setContactsConfig(contacts);
+
+      if (includeSettings) {
+        const [pricing, contacts] = await Promise.all([getPricingConfig(), getContactsConfig()]);
+        setPricingConfig(pricing);
+        setContactsConfig(contacts);
+      }
 
       if (!isSupabaseConfigured) {
         const savedBlocked = localStorage.getItem("santafe_mock_blocked");
@@ -231,7 +231,7 @@ export function AdminPage() {
 
   useEffect(() => {
     if (isAuthenticated) {
-      loadData();
+      loadData(true);
 
       // Atualização periódica a cada 8 segundos
       const interval = setInterval(() => {
