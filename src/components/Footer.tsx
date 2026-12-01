@@ -70,7 +70,7 @@ export function Footer() {
                 </li>
                 <li className="flex items-center gap-2.5">
                   <MapPin className="w-4 h-4 text-[#D4A72C]" />
-                  <span>Goiás – Brasil</span>
+                  <span>Goiânia – Brasil</span>
                 </li>
               </ul>
             </div>
