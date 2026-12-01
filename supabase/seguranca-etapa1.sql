@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS admin_users (
 );
 ALTER TABLE admin_users ENABLE ROW LEVEL SECURITY; -- sem políticas: ninguém lê pelo site
 
-INSERT INTO admin_users (email) VALUES ('chacarasantafeadmin@gmail.com')
+INSERT INTO admin_users (email) VALUES ('chacarasantafeadmin@gmail.com'), ('gerenteadministrativa@gmail.com')
 ON CONFLICT (email) DO NOTHING;
 
 -- 2. Função que diz se o usuário logado é administrador
