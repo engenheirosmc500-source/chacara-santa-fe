@@ -23,8 +23,13 @@ interface ModalPagamentoProps {
     date: string;
     name: string;
     whatsapp: string;
+    email?: string;
     eventType: string;
     guests: string;
+    amount?: number;
+    originalAmount?: number;
+    discountAmount?: number;
+    couponCode?: string;
   } | null;
   onSuccess: (paymentId: string) => void;
 }
@@ -76,9 +81,10 @@ export function ModalPagamento({
             date: bookingData.date,
             name: bookingData.name,
             whatsapp: bookingData.whatsapp,
+            email: bookingData.email,
             eventType: bookingData.eventType,
             guests: bookingData.guests,
-            amount: 1, // valor para confirmação da reserva
+            amount: Number(bookingData.amount || 1), // valor dinâmico com ou sem cupom
             title: `Reserva Chácara Santa Fé - ${bookingData.date}`
           })
         });
@@ -209,9 +215,10 @@ export function ModalPagamento({
         body: JSON.stringify({
           bookingId: bookingData.bookingId,
           date: bookingData.date,
-          amount: 1,
+          amount: Number(bookingData.amount || 1),
           name: bookingData.name,
           whatsapp: bookingData.whatsapp,
+          email: bookingData.email,
           eventType: bookingData.eventType,
           guests: bookingData.guests,
           title: `Reserva Chácara Santa Fé - ${bookingData.date}`
@@ -261,6 +268,30 @@ export function ModalPagamento({
           <p className="text-xs text-white/70 mt-1">
             Data selecionada: <strong className="text-white">{bookingData.date}</strong> ({bookingData.eventType})
           </p>
+
+          {/* Resumo do Valor a Pagar */}
+          <div className="mt-3 p-3 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-between text-left">
+            <div>
+              <span className="text-[11px] text-white/60 block">Total da Reserva</span>
+              {bookingData.discountAmount && bookingData.discountAmount > 0 ? (
+                <div className="flex items-center gap-1.5 mt-0.5">
+                  <span className="text-xs text-white/40 line-through">
+                    R$ {Number(bookingData.originalAmount).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                  </span>
+                  <span className="text-[11px] font-semibold text-green-300 bg-green-500/20 px-1.5 py-0.5 rounded">
+                    Cupom {bookingData.couponCode}
+                  </span>
+                </div>
+              ) : (
+                <span className="text-[11px] text-white/50">{bookingData.guests} convidados</span>
+              )}
+            </div>
+            <div className="text-right">
+              <span className="text-xl font-bold font-display text-[#F0DFA8]">
+                R$ {Number(bookingData.amount || 1).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+              </span>
+            </div>
+          </div>
         </div>
 
         {/* Se o pagamento já foi aprovado */}

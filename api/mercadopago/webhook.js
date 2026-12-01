@@ -1,3 +1,5 @@
+import { confirmBookingFromPayment } from '../_lib/confirm-booking.js';
+
 export default async function handler(req, res) {
   // O Mercado Pago envia notificações via POST ou GET
   try {
@@ -33,7 +35,7 @@ export default async function handler(req, res) {
     }
 
     if (paymentId && accessToken && supabaseUrl && supabaseKey) {
-      // 1. Consulta o pagamento diretamente na API do Mercado Pago
+      // 1. Consulta o pagamento diretamente na API do Mercado Pago (nunca confia no corpo da notificação)
       const mpRes = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
         headers: { 'Authorization': `Bearer ${accessToken}` }
       });
@@ -44,77 +46,32 @@ export default async function handler(req, res) {
         if (payment && payment.external_reference) {
           const bookingId = payment.external_reference;
 
-          // 2. Busca a reserva no Supabase
-          const reqBooking = await fetch(`${supabaseUrl}/rest/v1/booking_requests?id=eq.${bookingId}`, {
-            headers: {
-              'apikey': supabaseKey,
-              'Authorization': `Bearer ${supabaseKey}`
-            }
-          });
-          const bookings = await reqBooking.json();
-
-          if (Array.isArray(bookings) && bookings.length > 0) {
-            const b = bookings[0];
-
-            if (payment.status === 'approved') {
-              // 3. SE APROVADO: Atualiza para confirmado no Supabase
-              await fetch(`${supabaseUrl}/rest/v1/booking_requests?id=eq.${bookingId}`, {
-                method: 'PATCH',
-                headers: {
-                  'apikey': supabaseKey,
-                  'Authorization': `Bearer ${supabaseKey}`,
-                  'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                  status: 'confirmed',
-                  payment_id: String(payment.id),
-                  payment_status: 'approved',
-                  amount: payment.transaction_amount
-                })
-              });
-
-              // 4. Bloqueia a data
-              await fetch(`${supabaseUrl}/rest/v1/blocked_dates`, {
-                method: 'POST',
-                headers: {
-                  'apikey': supabaseKey,
-                  'Authorization': `Bearer ${supabaseKey}`,
-                  'Content-Type': 'application/json',
-                  'Prefer': 'resolution=merge-duplicates'
-                },
-                body: JSON.stringify({ date: b.date })
-              });
-
-              // 5. Remove de pendente
-              await fetch(`${supabaseUrl}/rest/v1/pending_dates?date=eq.${b.date}`, {
-                method: 'DELETE',
-                headers: {
-                  'apikey': supabaseKey,
-                  'Authorization': `Bearer ${supabaseKey}`
-                }
-              });
-            } else {
-              // Se NÃO foi aprovado (pending, in_process, rejected, cancelled)
-              // Atualiza apenas o payment_id e payment_status, mantendo status pendente e SEM bloquear a data
-              await fetch(`${supabaseUrl}/rest/v1/booking_requests?id=eq.${bookingId}`, {
-                method: 'PATCH',
-                headers: {
-                  'apikey': supabaseKey,
-                  'Authorization': `Bearer ${supabaseKey}`,
-                  'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                  payment_id: String(payment.id),
-                  payment_status: payment.status
-                })
-              });
-            }
+          if (payment.status === 'approved') {
+            // 2. Confirma a reserva, bloqueia a data, acende o sininho e envia e-mail/WhatsApp
+            //    (só na primeira vez — notificações repetidas do Mercado Pago são ignoradas)
+            await confirmBookingFromPayment(bookingId, payment);
+          } else {
+            // Se NÃO foi aprovado (pending, in_process, rejected, cancelled):
+            // registra apenas o status do pagamento, sem bloquear a data
+            // e sem mexer em reservas que já estão confirmadas.
+            await fetch(`${supabaseUrl}/rest/v1/booking_requests?id=eq.${encodeURIComponent(bookingId)}&status=neq.confirmed`, {
+              method: 'PATCH',
+              headers: {
+                'apikey': supabaseKey,
+                'Authorization': `Bearer ${supabaseKey}`,
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({
+                payment_id: String(payment.id),
+                payment_status: payment.status
+              })
+            });
           }
         }
       }
     }
 
-    // Mercado Pago exige resposta rápida HTTP 200 para confirmar recebimento
+    // Mercado Pago exige resposta HTTP 200 para confirmar recebimento
     return res.status(200).send('OK');
   } catch (err) {
     console.error('Erro no webhook Mercado Pago:', err);

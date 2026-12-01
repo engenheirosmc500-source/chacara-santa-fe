@@ -16,7 +16,8 @@ export default async function handler(req, res) {
 
     const host = req.headers['x-forwarded-host'] || req.headers.host;
     const proto = req.headers['x-forwarded-proto'] || 'https';
-    const origin = `${proto}://${host}`;
+    const origin = process.env.PUBLIC_URL || process.env.VITE_PUBLIC_URL || `${proto}://${host}`;
+    const isLocal = origin.includes('localhost') || origin.includes('127.0.0.1') || origin.startsWith('http://');
 
     const rawName = (data.name || 'Cliente').trim();
     const nameParts = rawName.split(' ');
@@ -54,11 +55,15 @@ export default async function handler(req, res) {
         pending: `${origin}/reserva-confirmada?booking_id=${data.bookingId}&date=${data.date}&name=${encodeURIComponent(data.name || '')}&status=pending`,
         failure: `${origin}/reserva-confirmada?booking_id=${data.bookingId}&date=${data.date}&name=${encodeURIComponent(data.name || '')}&status=failure`
       },
-      auto_return: 'approved',
-      notification_url: `${origin}/api/mercadopago/webhook`,
       external_reference: data.bookingId || String(Date.now()),
       statement_descriptor: 'CHACARA SANTA FE'
     };
+
+    // auto_return exige HTTPS e domínio público válido (o Mercado Pago rejeita localhost e http)
+    if (!isLocal && origin.startsWith('https://')) {
+      preferencePayload.auto_return = 'approved';
+      preferencePayload.notification_url = `${origin}/api/mercadopago/webhook`;
+    }
 
     const mpRes = await fetch('https://api.mercadopago.com/checkout/preferences', {
       method: 'POST',

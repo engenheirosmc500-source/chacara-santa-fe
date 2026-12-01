@@ -39,8 +39,10 @@ export default defineConfig(({ mode }) => {
                   const lastName = nameParts.slice(1).join(' ') || 'Hóspede';
                   const cleanPhone = (data.whatsapp || '').replace(/\D/g, '');
 
-                  const origin = req.headers.origin || 'http://localhost:5173';
-                  const preferencePayload = {
+                  const origin = env.PUBLIC_URL || env.VITE_PUBLIC_URL || req.headers.origin || 'http://localhost:5173';
+                  const isLocal = origin.includes('localhost') || origin.includes('127.0.0.1') || origin.startsWith('http://');
+
+                  const preferencePayload: any = {
                     items: [
                       {
                         id: `reserva-${data.bookingId || Date.now()}`,
@@ -70,11 +72,15 @@ export default defineConfig(({ mode }) => {
                       pending: `${origin}/reserva-confirmada?booking_id=${data.bookingId}&date=${data.date}&name=${encodeURIComponent(data.name || '')}&status=pending`,
                       failure: `${origin}/reserva-confirmada?booking_id=${data.bookingId}&date=${data.date}&name=${encodeURIComponent(data.name || '')}&status=failure`
                     },
-                    auto_return: 'approved',
-                    notification_url: `${origin}/api/mercadopago/webhook`,
                     external_reference: data.bookingId || String(Date.now()),
                     statement_descriptor: 'CHACARA SANTA FE'
                   };
+
+                  // auto_return exige HTTPS e domínio público válido (o Mercado Pago rejeita localhost e http)
+                  if (!isLocal && origin.startsWith('https://')) {
+                    preferencePayload.auto_return = 'approved';
+                    preferencePayload.notification_url = `${origin}/api/mercadopago/webhook`;
+                  }
 
                   const mpRes = await fetch('https://api.mercadopago.com/checkout/preferences', {
                     method: 'POST',
@@ -188,6 +194,23 @@ export default defineConfig(({ mode }) => {
                             'Authorization': `Bearer ${supabaseKey}`
                           }
                         });
+
+                        // 4. Cria notificação no sininho do painel administrativo
+                        await fetch(`${supabaseUrl}/rest/v1/admin_notifications`, {
+                          method: 'POST',
+                          headers: {
+                            'apikey': supabaseKey,
+                            'Authorization': `Bearer ${supabaseKey}`,
+                            'Content-Type': 'application/json'
+                          },
+                          body: JSON.stringify({
+                            title: '🎉 Pagamento Aprovado no Mercado Pago!',
+                            message: `A reserva de ${b.name || 'Cliente'} para o dia ${b.date} foi confirmada com sucesso (R$ ${payment.transaction_amount || b.amount}).`,
+                            type: 'booking_confirmed',
+                            booking_id: bookingId,
+                            is_read: false
+                          })
+                        }).catch(() => {});
 
                         synced.push({ bookingId, date: b.date, amount: payment.transaction_amount, paymentId: payment.id });
                       }

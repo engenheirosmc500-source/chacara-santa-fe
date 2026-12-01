@@ -10,12 +10,22 @@ import {
   CheckCircle,
   AlertCircle,
   Lock,
-  Loader2
+  Loader2,
+  Tag,
+  Check,
+  X
 } from "lucide-react";
 import { Calendar } from "./ui/calendar";
 import { Button } from "./ui/button";
 import { ModalPagamento } from "./ModalPagamento";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import {
+  getPricingConfig,
+  validateCoupon,
+  createNotification,
+  DEFAULT_PRICING,
+  PricingConfig
+} from "@/lib/settings";
 
 export function SecaoReservas() {
   const [selectedDate, setSelectedDate] = useState<Date | undefined>(undefined);
@@ -23,11 +33,20 @@ export function SecaoReservas() {
   const [pendingDates, setPendingDates] = useState<string[]>([]);
   const [nome, setNome] = useState("");
   const [whatsapp, setWhatsapp] = useState("");
+  const [email, setEmail] = useState("");
   const [tipoEvento, setTipoEvento] = useState("Casamento");
   const [convidados, setConvidados] = useState("50 a 100");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [successInfo, setSuccessInfo] = useState<{ date: string; name: string } | null>(null);
+
+  // Estados de Preços Dinâmicos e Cupons
+  const [pricingConfig, setPricingConfig] = useState<PricingConfig>(DEFAULT_PRICING);
+  const [couponInput, setCouponInput] = useState("");
+  const [appliedCoupon, setAppliedCoupon] = useState<string | null>(null);
+  const [discountAmount, setDiscountAmount] = useState<number>(0);
+  const [couponFeedback, setCouponFeedback] = useState<{ message: string; type: "success" | "error" } | null>(null);
+  const [isApplyingCoupon, setIsApplyingCoupon] = useState(false);
 
   // Estados do Modal de Pagamento Seguro
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -36,9 +55,58 @@ export function SecaoReservas() {
     date: string;
     name: string;
     whatsapp: string;
+    email?: string;
     eventType: string;
     guests: string;
+    amount: number;
+    originalAmount?: number;
+    discountAmount?: number;
+    couponCode?: string;
   } | null>(null);
+
+  // Cálculo de Preço em Tempo Real
+  const basePrice = Number(pricingConfig.eventPrices[tipoEvento] || 1500);
+  const guestSurcharge = Number(pricingConfig.guestSurcharges[convidados] || 0);
+  const subtotalPrice = basePrice + guestSurcharge;
+  const finalPrice = Math.max(1, subtotalPrice - discountAmount);
+
+  // Carrega configuração de preços atualizada pelo administrador
+  useEffect(() => {
+    getPricingConfig().then(setPricingConfig).catch(() => {});
+  }, []);
+
+  // Aplicação do Cupom de Desconto
+  const handleApplyCoupon = async () => {
+    if (!couponInput.trim()) {
+      setCouponFeedback({ message: "Digite o código do cupom.", type: "error" });
+      return;
+    }
+
+    setIsApplyingCoupon(true);
+    setCouponFeedback(null);
+
+    try {
+      const res = await validateCoupon(couponInput, subtotalPrice);
+      if (res.valid) {
+        setAppliedCoupon(res.coupon?.code || couponInput.toUpperCase());
+        setDiscountAmount(res.discountAmount);
+        setCouponFeedback({ message: res.message, type: "success" });
+      } else {
+        setCouponFeedback({ message: res.message, type: "error" });
+      }
+    } catch (e: any) {
+      setCouponFeedback({ message: "Erro ao validar cupom.", type: "error" });
+    } finally {
+      setIsApplyingCoupon(false);
+    }
+  };
+
+  const handleRemoveCoupon = () => {
+    setAppliedCoupon(null);
+    setDiscountAmount(0);
+    setCouponInput("");
+    setCouponFeedback(null);
+  };
 
   // 1. Carrega datas bloqueadas e pendentes do Supabase
   const fetchDates = async () => {
@@ -139,6 +207,10 @@ export function SecaoReservas() {
       setErrorMessage("Por favor, preencha seu nome e WhatsApp.");
       return;
     }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setErrorMessage("Por favor, informe um e-mail válido para receber a confirmação da reserva.");
+      return;
+    }
 
     const dateStr = formatDateToStr(selectedDate);
 
@@ -157,16 +229,21 @@ export function SecaoReservas() {
         // Marca como pendente na tabela de datas
         await supabase.from("pending_dates").upsert({ date: dateStr });
 
-        // Insere o pedido
+        // Insere o pedido com os valores calculados e cupom
         const { data: bookingData, error: bookingErr } = await supabase
           .from("booking_requests")
           .insert({
             name: nome,
             whatsapp,
+            email: email.trim() || null,
             date: dateStr,
             event_type: tipoEvento,
             guests: convidados,
-            status: "pending"
+            status: "pending",
+            amount: finalPrice,
+            original_amount: subtotalPrice,
+            discount_amount: discountAmount,
+            coupon_code: appliedCoupon || null
           })
           .select("id")
           .single();
@@ -174,6 +251,14 @@ export function SecaoReservas() {
         if (bookingData?.id) {
           bookingId = bookingData.id;
         }
+
+        // Emite notificação interna no sininho do painel administrativo
+        createNotification({
+          title: "📅 Nova Solicitação de Reserva",
+          message: `${nome} iniciou uma solicitação para o dia ${format(selectedDate, "dd/MM/yyyy")} (${tipoEvento}, ${convidados}) no valor de R$ ${finalPrice.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}.`,
+          type: "booking_pending",
+          booking_id: bookingId
+        }).catch(() => {});
       } else {
         // Fallback local se o usuário ainda não colocou as chaves do Supabase
         const currentPending = [...pendingDates, dateStr];
@@ -187,8 +272,13 @@ export function SecaoReservas() {
         date: format(selectedDate, "dd/MM/yyyy"),
         name: nome,
         whatsapp,
+        email: email.trim(),
         eventType: tipoEvento,
-        guests: convidados
+        guests: convidados,
+        amount: finalPrice,
+        originalAmount: subtotalPrice,
+        discountAmount: discountAmount,
+        couponCode: appliedCoupon || undefined
       });
       setIsModalOpen(true);
     } catch (err: any) {
@@ -215,15 +305,21 @@ export function SecaoReservas() {
         await supabase.from("booking_requests").insert({
           name: nome,
           whatsapp,
+          email: email.trim() || null,
           date: dateStr,
           event_type: tipoEvento,
           guests: convidados,
-          status: "pending"
+          status: "pending",
+          amount: finalPrice,
+          original_amount: subtotalPrice,
+          discount_amount: discountAmount,
+          coupon_code: appliedCoupon || null
         });
       }
 
       const ownerNumber = "5562981186284"; // DDD + Número do proprietário
-      const text = `Olá! Gostaria de agendar a data *${formattedDate}* na Chácara Santa Fé para *${tipoEvento}* (${convidados} convidados).\nNome: ${nome}\nTelefone: ${whatsapp}.\nPodemos confirmar a disponibilidade e os valores?`;
+      const couponText = appliedCoupon ? `\nCupom: ${appliedCoupon} (Desconto de R$ ${discountAmount.toLocaleString("pt-BR")})` : "";
+      const text = `Olá! Gostaria de agendar a data *${formattedDate}* na Chácara Santa Fé para *${tipoEvento}* (${convidados} convidados).\nNome: ${nome}\nTelefone: ${whatsapp}.\nValor previsto: R$ ${finalPrice.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}${couponText}.\nPodemos confirmar a disponibilidade e os detalhes?`;
       const link = `https://wa.me/${ownerNumber}?text=${encodeURIComponent(text)}`;
       window.open(link, "_blank");
     } catch (err) {
@@ -383,6 +479,22 @@ export function SecaoReservas() {
                 />
               </div>
 
+              <div>
+                <label className="block text-xs uppercase tracking-wider font-semibold text-white/80 mb-1.5">
+                  Seu E-mail *
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="voce@email.com"
+                  autoComplete="email"
+                  className="w-full bg-white/10 border border-white/20 rounded-xl px-4 py-3 text-white placeholder-white/40 focus:outline-none focus:border-[#D4A72C] transition-colors"
+                />
+                <p className="text-[11px] text-white/50 mt-1">Você receberá a confirmação da reserva neste e-mail.</p>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs uppercase tracking-wider font-semibold text-white/80 mb-1.5">
@@ -420,7 +532,78 @@ export function SecaoReservas() {
                 </div>
               </div>
 
-              {/* Resumo do Pedido */}
+              {/* Campo de Cupom de Desconto */}
+              <div className="pt-2">
+                <label className="block text-xs uppercase tracking-wider font-semibold text-white/80 mb-1.5 flex items-center justify-between">
+                  <span className="flex items-center gap-1.5">
+                    <Tag className="w-3.5 h-3.5 text-[#D4A72C]" />
+                    Cupom de Desconto (Opcional)
+                  </span>
+                  {appliedCoupon && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveCoupon}
+                      className="text-[11px] text-red-300 hover:underline flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                      Remover cupom
+                    </button>
+                  )}
+                </label>
+
+                {appliedCoupon ? (
+                  <div className="p-3 rounded-xl bg-green-500/15 border border-green-500/30 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className="w-7 h-7 rounded-lg bg-green-500/20 text-green-300 flex items-center justify-center font-bold">
+                        <Check className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <span className="text-xs font-bold text-green-300 block font-mono">
+                          {appliedCoupon}
+                        </span>
+                        <span className="text-[11px] text-green-200">
+                          Economia de R$ {discountAmount.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-green-500/20 text-green-300">
+                      Aplicado
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={couponInput}
+                      onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                      placeholder="Ex: SANTAFE10"
+                      className="flex-1 bg-white/10 border border-white/20 rounded-xl px-4 py-2.5 text-white placeholder-white/30 text-sm font-mono uppercase focus:outline-none focus:border-[#D4A72C] transition-colors"
+                    />
+                    <Button
+                      type="button"
+                      onClick={handleApplyCoupon}
+                      disabled={isApplyingCoupon || !couponInput.trim()}
+                      variant="gold"
+                      size="sm"
+                      className="px-4 text-xs font-bold cursor-pointer"
+                    >
+                      {isApplyingCoupon ? <Loader2 className="w-4 h-4 animate-spin" /> : "Aplicar"}
+                    </Button>
+                  </div>
+                )}
+
+                {couponFeedback && (
+                  <p
+                    className={`text-xs mt-1.5 ${
+                      couponFeedback.type === "success" ? "text-green-300" : "text-amber-300"
+                    }`}
+                  >
+                    {couponFeedback.message}
+                  </p>
+                )}
+              </div>
+
+              {/* Resumo Detalhado de Valores */}
               <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-2 mt-4">
                 <div className="flex justify-between text-xs text-white/70">
                   <span>Data Selecionada:</span>
@@ -432,9 +615,34 @@ export function SecaoReservas() {
                   <span>Tipo de Reserva:</span>
                   <span className="font-semibold text-white">{tipoEvento} ({convidados})</span>
                 </div>
-                <div className="flex justify-between text-xs text-white/70 pt-2 border-t border-white/10">
-                  <span>Pagamento:</span>
-                  <span className="text-[#D4A72C] font-semibold">PIX ou Cartão (Pagamento Seguro)</span>
+                <div className="flex justify-between text-xs text-white/70">
+                  <span>Valor Base do Evento:</span>
+                  <span className="text-white">R$ {basePrice.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</span>
+                </div>
+                {guestSurcharge > 0 && (
+                  <div className="flex justify-between text-xs text-white/70">
+                    <span>Adicional de Convidados:</span>
+                    <span className="text-white">+ R$ {guestSurcharge.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</span>
+                  </div>
+                )}
+                {discountAmount > 0 && (
+                  <div className="flex justify-between text-xs text-green-300 font-medium">
+                    <span>Desconto ({appliedCoupon}):</span>
+                    <span>- R$ {discountAmount.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</span>
+                  </div>
+                )}
+                <div className="flex justify-between text-sm text-white pt-2 border-t border-white/10 items-baseline">
+                  <span className="font-bold">Total a Pagar:</span>
+                  <div className="text-right">
+                    {discountAmount > 0 && (
+                      <span className="text-xs text-white/50 line-through mr-2">
+                        R$ {subtotalPrice.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                      </span>
+                    )}
+                    <span className="text-lg font-bold text-[#F0DFA8]">
+                      R$ {finalPrice.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                    </span>
+                  </div>
                 </div>
               </div>
 

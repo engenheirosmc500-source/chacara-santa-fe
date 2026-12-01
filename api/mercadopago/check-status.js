@@ -1,3 +1,5 @@
+import { confirmBookingFromPayment } from '../_lib/confirm-booking.js';
+
 export default async function handler(req, res) {
   try {
     const accessToken = process.env.MERCADO_PAGO_ACCESS_TOKEN;
@@ -44,60 +46,10 @@ export default async function handler(req, res) {
       const isApproved = payment.status === 'approved';
       const actualBookingId = payment.external_reference || booking_id;
 
-      // Se foi aprovado, sincroniza com o Supabase
-      if (isApproved && supabaseUrl && supabaseKey && actualBookingId) {
+      // Se foi aprovado, confirma a reserva e dispara as notificações (apenas uma vez)
+      if (isApproved && actualBookingId) {
         try {
-          const reqBooking = await fetch(`${supabaseUrl}/rest/v1/booking_requests?id=eq.${actualBookingId}`, {
-            headers: {
-              'apikey': supabaseKey,
-              'Authorization': `Bearer ${supabaseKey}`
-            }
-          });
-          const bookings = await reqBooking.json();
-
-          if (Array.isArray(bookings) && bookings.length > 0) {
-            const b = bookings[0];
-
-            if (b.status !== 'confirmed') {
-              // Atualiza para confirmado
-              await fetch(`${supabaseUrl}/rest/v1/booking_requests?id=eq.${actualBookingId}`, {
-                method: 'PATCH',
-                headers: {
-                  'apikey': supabaseKey,
-                  'Authorization': `Bearer ${supabaseKey}`,
-                  'Content-Type': 'application/json',
-                  'Prefer': 'return=representation'
-                },
-                body: JSON.stringify({
-                  status: 'confirmed',
-                  payment_id: String(payment.id),
-                  payment_status: 'approved',
-                  amount: payment.transaction_amount
-                })
-              });
-
-              // Bloqueia a data
-              await fetch(`${supabaseUrl}/rest/v1/blocked_dates`, {
-                method: 'POST',
-                headers: {
-                  'apikey': supabaseKey,
-                  'Authorization': `Bearer ${supabaseKey}`,
-                  'Content-Type': 'application/json',
-                  'Prefer': 'resolution=merge-duplicates'
-                },
-                body: JSON.stringify({ date: b.date })
-              });
-
-              // Remove de pendentes
-              await fetch(`${supabaseUrl}/rest/v1/pending_dates?date=eq.${b.date}`, {
-                method: 'DELETE',
-                headers: {
-                  'apikey': supabaseKey,
-                  'Authorization': `Bearer ${supabaseKey}`
-                }
-              });
-            }
-          }
+          await confirmBookingFromPayment(actualBookingId, payment);
         } catch (syncErr) {
           console.error('Erro ao sincronizar status no Supabase:', syncErr);
         }
