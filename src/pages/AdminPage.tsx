@@ -437,28 +437,24 @@ export function AdminPage() {
     showFeedback("Notificação de teste criada no sininho!");
   };
 
-  // Envia teste real por e-mail e WhatsApp para proprietário e gerente (usa os contatos já salvos)
+  // Envia um e-mail de teste real para o proprietário e a gerente (usa os contatos já salvos)
   const handleTestExternalChannels = async () => {
     setIsTestingChannels(true);
     try {
       const res = await fetch("/api/notifications/test", { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showFeedback(data.error || "Erro ao testar notificações. Esta função só funciona no site publicado (Vercel).", "error");
+        showFeedback(data.error || "Erro ao testar o e-mail. Esta função só funciona no site publicado (Vercel).", "error");
         return;
       }
-      const missing = [
-        !data.emailConfigured && "E-mail (GMAIL_USER / GMAIL_APP_PASSWORD)",
-        !data.whatsappConfigured && "WhatsApp (EVOLUTION_API_URL / EVOLUTION_API_KEY / EVOLUTION_INSTANCE)"
-      ].filter(Boolean);
-      if (data.failures?.length) {
-        showFeedback(`Enviados: ${data.sent}. Falhas: ${data.failures.join(" | ")}`, "error");
+      if (!data.emailConfigured) {
+        showFeedback("E-mail não configurado. Adicione GMAIL_USER e GMAIL_APP_PASSWORD na Vercel e faça Redeploy.", "error");
+      } else if (data.failures?.length) {
+        showFeedback(`Falha no envio: ${data.failures.join(" | ")}`, "error");
       } else if (data.attempted === 0) {
-        showFeedback(`Nenhum envio feito. Configure na Vercel: ${missing.join(" e ")} e salve os contatos.`, "error");
+        showFeedback("Nenhum e-mail enviado. Preencha e salve os e-mails do proprietário e da gerente.", "error");
       } else {
-        showFeedback(
-          `Teste enviado com sucesso (${data.sent} mensagens).` + (missing.length ? ` Ainda falta configurar: ${missing.join(" e ")}.` : "")
-        );
+        showFeedback(`E-mail de teste enviado com sucesso para ${data.sent} destinatário(s)!`);
       }
     } catch {
       showFeedback("Não foi possível chamar o teste. Ele só funciona no site publicado (Vercel).", "error");
@@ -2160,8 +2156,8 @@ export function AdminPage() {
               size="sm"
               className="text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
-              {isTestingChannels ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              Testar E-mail e WhatsApp
+              {isTestingChannels ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
+              Testar Envio de E-mail
             </Button>
             </div>
           </div>
@@ -2211,7 +2207,7 @@ export function AdminPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold mb-1 opacity-80">WhatsApp com DDD (Somente Números)</label>
+                  <label className="block text-xs font-semibold mb-1 opacity-80">WhatsApp de Contato com DDD (aparece no e-mail do cliente)</label>
                   <input
                     type="tel"
                     value={contactsConfig.ownerWhatsapp}
@@ -2255,7 +2251,7 @@ export function AdminPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold mb-1 opacity-80">WhatsApp com DDD (Somente Números)</label>
+                  <label className="block text-xs font-semibold mb-1 opacity-80">WhatsApp de Contato com DDD (aparece no e-mail do cliente)</label>
                   <input
                     type="tel"
                     value={contactsConfig.managerWhatsapp}
@@ -2283,14 +2279,14 @@ export function AdminPage() {
           </form>
         </div>
 
-        {/* Painel Explicativo dos 3 Canais de Notificação */}
+        {/* Painel Explicativo dos Canais de Notificação */}
         <div className={`p-6 sm:p-8 rounded-3xl border shadow-sm ${isDarkMode ? "bg-[#0F2A1F] border-white/10" : "bg-white border-[#0F2A1F]/10"}`}>
           <h3 className="font-display font-bold text-lg mb-4 flex items-center gap-2">
             <Send className="w-4 h-4 text-[#D4A72C]" />
             Como Funcionam as Notificações de Pagamento Aprovado
           </h3>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className={`p-5 rounded-2xl border space-y-3 ${isDarkMode ? "bg-white/5 border-white/10" : "bg-[#F6F8F3] border-[#0F2A1F]/10"}`}>
               <div className="w-10 h-10 rounded-xl bg-[#D4A72C]/20 text-[#D4A72C] flex items-center justify-center font-bold">
                 <Bell className="w-5 h-5" />
@@ -2302,20 +2298,10 @@ export function AdminPage() {
             </div>
 
             <div className={`p-5 rounded-2xl border space-y-3 ${isDarkMode ? "bg-white/5 border-white/10" : "bg-[#F6F8F3] border-[#0F2A1F]/10"}`}>
-              <div className="w-10 h-10 rounded-xl bg-green-500/20 text-green-400 flex items-center justify-center font-bold">
-                <MessageCircle className="w-5 h-5" />
-              </div>
-              <strong className="text-sm block">2. Notificações WhatsApp (automático)</strong>
-              <p className="text-xs opacity-75 leading-relaxed">
-                Assim que o Mercado Pago aprova o pagamento, o proprietário, a gerente comercial e o cliente recebem uma mensagem automática no WhatsApp (via Evolution API).
-              </p>
-            </div>
-
-            <div className={`p-5 rounded-2xl border space-y-3 ${isDarkMode ? "bg-white/5 border-white/10" : "bg-[#F6F8F3] border-[#0F2A1F]/10"}`}>
               <div className="w-10 h-10 rounded-xl bg-blue-500/20 text-blue-400 flex items-center justify-center font-bold">
                 <Mail className="w-5 h-5" />
               </div>
-              <strong className="text-sm block">3. Notificações por E-mail (automático)</strong>
+              <strong className="text-sm block">2. Notificações por E-mail (automático)</strong>
               <p className="text-xs opacity-75 leading-relaxed">
                 O cliente recebe o e-mail oficial "Sua data está confirmada" com os dados da reserva, e o proprietário e a gerente recebem o resumo do pagamento (via Gmail da Chácara).
               </p>
