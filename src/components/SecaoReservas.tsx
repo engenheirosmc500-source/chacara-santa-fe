@@ -123,15 +123,14 @@ export function SecaoReservas() {
       // Sincroniza pagamentos aprovados do Mercado Pago
       await fetch('/api/mercadopago/sync').catch(() => {});
 
-      const [resBlocked, resPending, resRequests] = await Promise.all([
+      const [resBlocked, resRequests] = await Promise.all([
         supabase.from("blocked_dates").select("date"),
-        supabase.from("pending_dates").select("date"),
-        // Vista pública: apenas data e status (sem nome, telefone ou e-mail dos clientes)
+        // Vista pública: apenas data e status (sem nome, telefone ou e-mail dos clientes).
+        // Pendentes aparecem só enquanto o prazo de 30 minutos para pagar estiver valendo.
         supabase.from("public_booking_dates").select("date, status"),
       ]);
 
       const bList = (resBlocked.data || []).map((d: any) => d.date?.trim()).filter(Boolean);
-      const pList = (resPending.data || []).map((d: any) => d.date?.trim()).filter(Boolean);
       
       const reqConfirmed = (resRequests.data || [])
         .filter((r: any) => r.status?.trim() === "confirmed")
@@ -144,7 +143,7 @@ export function SecaoReservas() {
         .filter(Boolean);
 
       setBlockedDates(Array.from(new Set([...bList, ...reqConfirmed])));
-      setPendingDates(Array.from(new Set([...pList, ...reqPending])));
+      setPendingDates(Array.from(new Set(reqPending)));
     } catch (err) {
       console.error("Erro ao carregar datas do Supabase:", err);
     }
@@ -195,6 +194,18 @@ export function SecaoReservas() {
     return pendingDates.includes(formatDateToStr(date));
   };
 
+  // Reserva em andamento deste navegador (para o cliente poder voltar e pagar a própria data)
+  const getOwnHold = (): { date: string; until: number } | null => {
+    try {
+      const h = JSON.parse(sessionStorage.getItem("santafe_hold") || "null");
+      return h && h.until > Date.now() ? h : null;
+    } catch {
+      return null;
+    }
+  };
+  const isHeldByOther = (date: Date) => isDatePending(date) && getOwnHold()?.date !== formatDateToStr(date);
+  const isDateUnavailable = (date: Date) => isDateBlocked(date) || isHeldByOther(date);
+
   // 2. Fluxo de Pagamento via Mercado Pago
   const handleMercadoPagoCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -217,6 +228,10 @@ export function SecaoReservas() {
 
     if (isDateBlocked(selectedDate)) {
       setErrorMessage("Desculpe, esta data já está reservada por outro cliente.");
+      return;
+    }
+    if (isHeldByOther(selectedDate)) {
+      setErrorMessage("Esta data está sendo reservada por outro cliente neste momento. Tente novamente em até 30 minutos ou escolha outra data.");
       return;
     }
 
@@ -254,6 +269,7 @@ export function SecaoReservas() {
           throw new Error(bookingErr.message);
         }
         bookingId = newBookingId;
+        sessionStorage.setItem("santafe_hold", JSON.stringify({ date: dateStr, until: Date.now() + 30 * 60 * 1000 }));
 
         // Emite notificação interna no sininho do painel administrativo
         createNotification({
@@ -384,7 +400,7 @@ export function SecaoReservas() {
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span className="w-3 h-3 rounded-full bg-amber-500" />
-                  <span className="text-white/80">Pendente</span>
+                  <span className="text-white/80" title="Outro cliente está pagando esta data (até 30 minutos)">Em reserva</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span className="w-3 h-3 rounded-full bg-red-500" />
@@ -403,7 +419,7 @@ export function SecaoReservas() {
                 disabled={(date) => {
                   const today = new Date();
                   today.setHours(0, 0, 0, 0);
-                  return date < today || isDateBlocked(date);
+                  return date < today || isDateUnavailable(date);
                 }}
                 modifiers={{
                   blocked: (date) => isDateBlocked(date),

@@ -4,6 +4,7 @@ import {
   runCloudBackup, alertIfStorageHigh, isDriveConfigured, getAutoBackupState, setAutoBackupPaused
 } from './_lib/backup.js';
 import { isEmailConfigured } from './_lib/notifications.js';
+import { rescheduleBooking } from './_lib/confirm-booking.js';
 
 // Rota da página técnica "Sistema & Backup" e do backup automático da madrugada.
 //   GET  /api/sistema?acao=uso         -> armazenamento + histórico (técnico)
@@ -12,6 +13,7 @@ import { isEmailConfigured } from './_lib/notifications.js';
 //   POST /api/sistema?acao=restaurar   -> restaura um backup enviado no corpo (técnico)
 //   POST /api/sistema?acao=pausar      -> pausa o backup automático (técnico)
 //   POST /api/sistema?acao=retomar     -> retoma o backup automático (técnico)
+//   POST /api/sistema?acao=remarcar    -> remarca uma reserva para outra data (qualquer administrador)
 //   GET  /api/sistema                  -> agendamento diário (Vercel Cron, com CRON_SECRET)
 export default async function handler(req, res) {
   const acao = String(req.query?.acao || '');
@@ -33,8 +35,21 @@ export default async function handler(req, res) {
       return res.status(200).json({ ...result, storage_percent: usage?.percent ?? null });
     }
 
-    // ---- Demais ações: somente a equipe técnica ----
     const admin = await getAdminInfo(req);
+
+    // ---- Remarcar reserva: proprietário, gerente ou equipe técnica ----
+    if (acao === 'remarcar' && req.method === 'POST') {
+      if (!admin) return res.status(403).json({ error: 'Faça login novamente no painel.' });
+      let body = req.body || {};
+      if (typeof body === 'string') body = JSON.parse(body);
+      try {
+        return res.status(200).json(await rescheduleBooking(body.bookingId, body.newDate, admin.email));
+      } catch (e) {
+        return res.status(400).json({ ok: false, error: e.message });
+      }
+    }
+
+    // ---- Demais ações: somente a equipe técnica ----
     if (admin?.role !== 'tecnico') {
       return res.status(403).json({ error: 'Acesso restrito à equipe técnica da plataforma.' });
     }

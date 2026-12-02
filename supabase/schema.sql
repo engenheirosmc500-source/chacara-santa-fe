@@ -42,6 +42,23 @@ ALTER TABLE booking_requests ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(10
 ALTER TABLE booking_requests ADD COLUMN IF NOT EXISTS original_amount NUMERIC(10,2);
 ALTER TABLE booking_requests ADD COLUMN IF NOT EXISTS email TEXT;
 
+-- Prazo em que a data fica "em reserva" enquanto o cliente paga (30 min)
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'booking_requests' AND column_name = 'hold_until'
+  ) THEN
+    ALTER TABLE booking_requests ADD COLUMN hold_until TIMESTAMPTZ;
+    UPDATE booking_requests SET hold_until = created_at + INTERVAL '30 minutes';
+  END IF;
+END $$;
+ALTER TABLE booking_requests ALTER COLUMN hold_until SET DEFAULT (NOW() + INTERVAL '30 minutes');
+
+-- Nunca duas reservas confirmadas para o mesmo dia
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_reserva_confirmada_por_data
+  ON booking_requests (date) WHERE status = 'confirmed';
+
 -- 4. Tabela de Cupons de Desconto
 CREATE TABLE IF NOT EXISTS discount_coupons (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
@@ -121,7 +138,8 @@ GRANT EXECUTE ON FUNCTION public.is_admin() TO anon, authenticated;
 
 -- 9.3 Vistas públicas: o site vê só o necessário (sem nome, telefone ou e-mail de clientes)
 CREATE OR REPLACE VIEW public_booking_dates AS
-  SELECT date, status FROM booking_requests WHERE status IN ('pending', 'confirmed');
+  SELECT date, status, hold_until FROM booking_requests
+  WHERE status = 'confirmed' OR (status = 'pending' AND hold_until > NOW());
 
 CREATE OR REPLACE VIEW public_pricing AS
   SELECT pricing_config FROM system_settings WHERE id = 'general';
@@ -163,7 +181,10 @@ CREATE POLICY "admin_gerencia_datas_pendentes" ON pending_dates FOR ALL TO authe
 
 -- Reservas: visitante só CRIA solicitação pendente (não lê nem altera); admin gerencia
 CREATE POLICY "publico_cria_solicitacao" ON booking_requests FOR INSERT TO anon, authenticated
-  WITH CHECK (status = 'pending' AND payment_id IS NULL AND payment_status IS NULL);
+  WITH CHECK (
+    status = 'pending' AND payment_id IS NULL AND payment_status IS NULL
+    AND (hold_until IS NULL OR hold_until <= NOW() + INTERVAL '31 minutes')
+  );
 CREATE POLICY "admin_gerencia_reservas" ON booking_requests FOR ALL TO authenticated
   USING (public.is_admin()) WITH CHECK (public.is_admin());
 

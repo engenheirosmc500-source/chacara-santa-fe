@@ -150,6 +150,9 @@ export function AdminPage() {
   const [contactsConfig, setContactsConfig] = useState<ContactsConfig>(DEFAULT_CONTACTS);
   const [isSavingContacts, setIsSavingContacts] = useState(false);
   const [isTestingChannels, setIsTestingChannels] = useState(false);
+  const [remarcarReq, setRemarcarReq] = useState<BookingRequest | null>(null);
+  const [remarcarDate, setRemarcarDate] = useState("");
+  const [isRemarcando, setIsRemarcando] = useState(false);
   const [notifications, setNotifications] = useState<AdminNotification[]>([]);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
 
@@ -510,6 +513,30 @@ export function AdminPage() {
     }
   };
 
+  // Remarcar reserva para outra data (validado no servidor e com e-mail ao cliente)
+  const handleRemarcar = async () => {
+    if (!remarcarReq || !remarcarDate) return;
+    setIsRemarcando(true);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const res = await fetch("/api/sistema?acao=remarcar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessionData.session?.access_token || ""}` },
+        body: JSON.stringify({ bookingId: remarcarReq.id, newDate: remarcarDate })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || "Não foi possível remarcar.");
+      showFeedback(`Reserva de ${remarcarReq.name} remarcada para ${formatEventDate(remarcarDate)}. O cliente foi avisado por e-mail.`);
+      setRemarcarReq(null);
+      setRemarcarDate("");
+      loadData();
+    } catch (e: any) {
+      showFeedback(e.message, "error");
+    } finally {
+      setIsRemarcando(false);
+    }
+  };
+
   // Handlers de Contatos
   const handleSaveContacts = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -599,9 +626,18 @@ export function AdminPage() {
 
   // 3. Aprovar Solicitação
   const handleApproveRequest = async (req: BookingRequest) => {
+    const otherConfirmed = requests.some((r) => r.id !== req.id && r.date === req.date && r.status === "confirmed");
+    if (otherConfirmed || (blockedDates.includes(req.date) && req.status !== "confirmed")) {
+      showFeedback("Esta data já está ocupada. Use o botão Remarcar para escolher outra data com o cliente.", "error");
+      return;
+    }
     try {
       if (isSupabaseConfigured) {
-        await supabase.from("booking_requests").update({ status: "confirmed" }).eq("id", req.id);
+        const { error: approveErr } = await supabase.from("booking_requests").update({ status: "confirmed" }).eq("id", req.id);
+        if (approveErr) {
+          showFeedback("Não foi possível confirmar: esta data já tem outra reserva confirmada.", "error");
+          return;
+        }
         await supabase.from("blocked_dates").upsert({ date: req.date });
         await supabase.from("pending_dates").delete().eq("date", req.date);
       } else {
@@ -1025,6 +1061,47 @@ export function AdminPage() {
               <AlertCircle className="w-4 h-4 text-red-300" />
             )}
             {statusFeedback.text}
+          </div>
+        </div>
+      )}
+
+      {/* Janela de Remarcar */}
+      {remarcarReq && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => !isRemarcando && setRemarcarReq(null)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-3xl border p-6 shadow-2xl ${isDarkMode ? "bg-[#0F2A1F] border-white/15 text-white" : "bg-white border-[#0F2A1F]/10 text-[#0F2A1F]"}`}
+          >
+            <h3 className="font-display font-bold text-lg flex items-center gap-2">
+              <CalendarIcon className="w-5 h-5 text-[#D4A72C]" />
+              Remarcar reserva
+            </h3>
+            <p className={`text-sm mt-2 ${isDarkMode ? "text-white/70" : "text-[#58695F]"}`}>
+              <strong>{remarcarReq.name}</strong> · {remarcarReq.event_type}
+              <br />
+              Data atual: <strong>{formatEventDate(remarcarReq.date)}</strong>
+              {remarcarReq.payment_status === "approved_conflict" && <span className="text-red-400"> (já ocupada por outra reserva)</span>}
+            </p>
+            <label className="block text-xs font-semibold mt-5 mb-1.5 opacity-80">Nova data combinada com o cliente</label>
+            <input
+              type="date"
+              value={remarcarDate}
+              min={new Date().toISOString().slice(0, 10)}
+              onChange={(e) => setRemarcarDate(e.target.value)}
+              className={`w-full px-3.5 py-2.5 rounded-xl text-sm focus:outline-none focus:border-[#D4A72C] ${isDarkMode ? "bg-white/10 border border-white/15 text-white [color-scheme:dark]" : "bg-white border border-[#0F2A1F]/15"}`}
+            />
+            <p className={`text-xs mt-2 ${isDarkMode ? "text-white/50" : "text-[#58695F]"}`}>
+              O sistema confere se a data está livre, confirma a reserva na nova data e envia um e-mail ao cliente.
+            </p>
+            <div className="flex justify-end gap-2 mt-6">
+              <Button onClick={() => setRemarcarReq(null)} disabled={isRemarcando} variant="ghost" size="sm" className={`cursor-pointer ${isDarkMode ? "text-white" : ""}`}>
+                Cancelar
+              </Button>
+              <Button onClick={handleRemarcar} disabled={!remarcarDate || isRemarcando} variant="gold" size="sm" className="font-bold flex items-center gap-1.5 cursor-pointer">
+                {isRemarcando ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                Confirmar nova data
+              </Button>
+            </div>
           </div>
         </div>
       )}
@@ -1714,7 +1791,15 @@ export function AdminPage() {
                           {req.amount ? `R$ ${Number(req.amount).toLocaleString("pt-BR")},00` : "A combinar"}
                         </td>
                         <td className="py-4 px-4">
-                          {req.status === "confirmed" ? (
+                          {req.status === "pending" && req.payment_status === "approved_conflict" ? (
+                            <span title="Pagamento aprovado, mas a data já estava ocupada. Combine nova data com o cliente e use Remarcar." className="px-2.5 py-1 rounded-full text-xs font-semibold bg-red-500/20 text-red-300 border border-red-500/40 whitespace-nowrap">
+                              Pago · data ocupada
+                            </span>
+                          ) : req.status === "pending" && req.payment_status === "approved_underpaid" ? (
+                            <span title="Pagamento aprovado com valor menor que o da reserva. Confira no Mercado Pago." className="px-2.5 py-1 rounded-full text-xs font-semibold bg-orange-500/20 text-orange-300 border border-orange-500/40 whitespace-nowrap">
+                              Pago a menor
+                            </span>
+                          ) : req.status === "confirmed" ? (
                             <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-green-500/20 text-green-300 border border-green-500/30">
                               Confirmada
                             </span>
@@ -1745,8 +1830,26 @@ export function AdminPage() {
                               <MessageCircle className="w-4 h-4" />
                             </a>
 
+                            {/* Remarcar Button */}
+                            {(req.status === "confirmed" || req.payment_status === "approved_conflict") && (
+                              <button
+                                onClick={() => {
+                                  setRemarcarReq(req);
+                                  setRemarcarDate("");
+                                }}
+                                title="Remarcar para outra data"
+                                className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                                  req.payment_status === "approved_conflict"
+                                    ? "bg-red-500/30 text-red-200 hover:bg-red-500/40 ring-1 ring-red-400/60"
+                                    : isDarkMode ? "bg-purple-500/20 text-purple-300 hover:bg-purple-500/30" : "bg-purple-50 text-purple-700 hover:bg-purple-100"
+                                }`}
+                              >
+                                <CalendarIcon className="w-4 h-4" />
+                              </button>
+                            )}
+
                             {/* Aprovar Button */}
-                            {req.status !== "confirmed" && (
+                            {req.status !== "confirmed" && req.payment_status !== "approved_conflict" && (
                               <button
                                 onClick={() => handleApproveRequest(req)}
                                 title="Aprovar e Confirmar Data"

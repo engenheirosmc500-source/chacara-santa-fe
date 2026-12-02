@@ -312,6 +312,103 @@ export async function notifyBookingConfirmed(booking, payment) {
   return result;
 }
 
+// ---------- Data ocupada e remarcação ----------
+
+function teamEmails(contacts) {
+  return [...new Set([contacts.ownerEmail, contacts.managerEmail].map((e) => String(e || '').trim().toLowerCase()).filter(isValidEmail))];
+}
+
+async function sendAll(jobs, booking, falhaTitulo) {
+  const result = await runJobs(jobs);
+  if (result.failures.length > 0) {
+    await createAdminNotification({
+      title: falhaTitulo,
+      message: `Reserva de ${booking.name || 'Cliente'} (${formatDateBR(booking.date)}). ${result.failures.join(' | ')}`,
+      type: 'system',
+      booking_id: booking.id
+    });
+  }
+  return result;
+}
+
+/** Pagamento aprovado para uma data que já estava ocupada: avisa equipe e cliente (sem prometer estorno). */
+export async function notifyDateConflict(booking, payment) {
+  if (!isEmailConfigured()) return { sent: 0, failures: [] };
+  const contacts = await getContacts();
+  const contactPhone = contacts.managerWhatsapp || contacts.ownerWhatsapp;
+  const firstName = String(booking.name || 'Cliente').split(' ')[0];
+  const jobs = [];
+
+  const teamHtml = emailLayout(`
+    <h2 style="margin:0 0 8px;color:#A33434">Pagamento recebido para uma data já ocupada</h2>
+    <p style="line-height:1.6;margin:0">O cliente abaixo pagou, mas a data já havia sido reservada por outra pessoa.
+    A reserva <strong>não foi confirmada</strong>. Entre em contato com o cliente para escolher uma nova data e use o botão
+    <strong>Remarcar</strong> na lista de reservas do painel.</p>
+    ${detailsTable([
+      ['Cliente', booking.name],
+      ['WhatsApp', booking.whatsapp],
+      ['E-mail', booking.email],
+      ['Data pedida (ocupada)', formatDateBR(booking.date)],
+      ['Tipo de evento', booking.event_type],
+      ['Valor pago', formatMoney(payment?.transaction_amount ?? booking.amount)],
+      ['ID do pagamento (Mercado Pago)', payment?.id]
+    ])}`);
+  for (const to of teamEmails(contacts)) {
+    jobs.push({ label: `E-mail equipe ${to}`, run: () => sendEmail({ to, subject: `⚠️ Data já ocupada: ${booking.name || 'Cliente'} pagou para ${formatDateBR(booking.date)}`, html: teamHtml, replyTo: booking.email }) });
+  }
+
+  if (isValidEmail(booking.email)) {
+    const clientHtml = emailLayout(`
+      <h2 style="margin:0 0 8px">Olá, ${escapeHtml(firstName)}! Recebemos o seu pagamento 🌿</h2>
+      <p style="line-height:1.6;margin:0">Seu pagamento foi recebido com sucesso. Porém, no mesmo momento, a data
+      <strong>${escapeHtml(formatDateBR(booking.date))}</strong> acabou de ser reservada por outro cliente.</p>
+      <p style="line-height:1.6">Fique tranquilo(a): <strong>o valor pago está garantido</strong>. Nossa equipe vai entrar em contato
+      pelo WhatsApp para combinar uma nova data para o seu evento.</p>
+      ${detailsTable([
+        ['Data pedida', formatDateBR(booking.date)],
+        ['Tipo de evento', booking.event_type],
+        ['Valor pago', formatMoney(payment?.transaction_amount ?? booking.amount)]
+      ])}
+      ${contactPhone ? `<p style="line-height:1.6">Se preferir, fale com a gente agora: <a href="https://wa.me/${normalizePhone(contactPhone)}" style="color:#0F2A1F;font-weight:bold">${escapeHtml(contactPhone)}</a></p>` : ''}
+      <p style="margin-top:24px">Pedimos desculpas pelo transtorno.<br><strong>Equipe ${BRAND}</strong></p>`);
+    jobs.push({
+      label: 'E-mail cliente',
+      run: () => sendEmail({ to: booking.email.trim(), subject: `Recebemos seu pagamento · vamos combinar uma nova data | ${BRAND}`, html: clientHtml, replyTo: contacts.managerEmail || contacts.ownerEmail })
+    });
+  }
+  return sendAll(jobs, booking, '⚠️ Falha ao enviar aviso de data ocupada');
+}
+
+/** Reserva remarcada para outra data: confirma ao cliente e avisa a equipe. */
+export async function notifyRescheduled(booking, oldDate) {
+  if (!isEmailConfigured()) return { sent: 0, failures: [] };
+  const contacts = await getContacts();
+  const firstName = String(booking.name || 'Cliente').split(' ')[0];
+  const jobs = [];
+  if (isValidEmail(booking.email)) {
+    const html = emailLayout(`
+      <h2 style="margin:0 0 8px">Olá, ${escapeHtml(firstName)}! Sua nova data está confirmada 🎉</h2>
+      <p style="line-height:1.6;margin:0">Sua reserva na ${BRAND} foi remarcada e está <strong>confirmada</strong> para
+      <strong>${escapeHtml(formatDateBR(booking.date))}</strong>.</p>
+      ${detailsTable([
+        ['Nova data', formatDateBR(booking.date)],
+        ['Data anterior', formatDateBR(oldDate)],
+        ['Tipo de evento', booking.event_type],
+        ['Convidados', booking.guests],
+        ['Valor pago', formatMoney(booking.amount)],
+        ['Código da reserva', String(booking.id || '').slice(0, 8).toUpperCase()]
+      ])}
+      <p style="margin-top:24px">Até breve!<br><strong>Equipe ${BRAND}</strong></p>`);
+    jobs.push({ label: 'E-mail cliente', run: () => sendEmail({ to: booking.email.trim(), subject: `✅ Reserva remarcada para ${formatDateBR(booking.date)} | ${BRAND}`, html, replyTo: contacts.managerEmail || contacts.ownerEmail }) });
+  }
+  const teamHtml = emailLayout(`<h2 style="margin:0 0 8px">Reserva remarcada</h2>
+    ${detailsTable([['Cliente', booking.name], ['WhatsApp', booking.whatsapp], ['Data anterior', formatDateBR(oldDate)], ['Nova data', formatDateBR(booking.date)], ['Valor pago', formatMoney(booking.amount)]])}`);
+  for (const to of teamEmails(contacts)) {
+    jobs.push({ label: `E-mail equipe ${to}`, run: () => sendEmail({ to, subject: `📅 Reserva remarcada: ${booking.name || 'Cliente'} → ${formatDateBR(booking.date)}`, html: teamHtml }) });
+  }
+  return sendAll(jobs, booking, '⚠️ Falha ao enviar aviso de remarcação');
+}
+
 /** Envia uma mensagem de teste somente para os contatos cadastrados (proprietário e gerente). */
 export async function sendTestNotifications() {
   const contacts = await getContacts();

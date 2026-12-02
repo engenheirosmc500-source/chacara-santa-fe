@@ -1,4 +1,4 @@
-import { priceAndLockBooking } from '../_lib/pricing.js';
+import { priceAndLockBooking, mpDate } from '../_lib/pricing.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -18,10 +18,8 @@ export default async function handler(req, res) {
 
     // Preço oficial calculado no servidor (o valor enviado pelo navegador é ignorado)
     const locked = await priceAndLockBooking(data.bookingId);
-    if (!locked) {
-      return res.status(409).json({
-        error: 'Reserva não encontrada ou já processada. Atualize a página e faça a solicitação novamente.'
-      });
+    if (locked.error) {
+      return res.status(409).json({ error: locked.error, reason: locked.reason || null });
     }
     const amount = locked.price.finalAmount;
     const bookingEmail = locked.booking.email || data.email;
@@ -68,6 +66,9 @@ export default async function handler(req, res) {
         failure: `${origin}/reserva-confirmada?booking_id=${data.bookingId}&date=${data.date}&name=${encodeURIComponent(data.name || '')}&status=failure`
       },
       external_reference: locked.booking.id,
+      expires: true,
+      expiration_date_from: mpDate(new Date(Date.now() - 60 * 1000)),
+      expiration_date_to: mpDate(locked.expiresAt),
       statement_descriptor: 'CHACARA SANTA FE'
     };
 
