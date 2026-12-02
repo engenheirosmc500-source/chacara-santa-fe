@@ -1,4 +1,15 @@
 {
+  "crons": [
+    {
+      "path": "/api/sistema",
+      "schedule": "0 6 * * *"
+    }
+  ],
+  "functions": {
+    "api/sistema.js": {
+      "maxDuration": 60
+    }
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",

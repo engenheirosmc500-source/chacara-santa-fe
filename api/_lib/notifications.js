@@ -92,7 +92,7 @@ function getTransporter() {
   return transporter;
 }
 
-export async function sendEmail({ to, subject, html, replyTo }) {
+export async function sendEmail({ to, subject, html, replyTo, attachments }) {
   if (!isEmailConfigured()) throw new Error('E-mail não configurado (GMAIL_USER / GMAIL_APP_PASSWORD)');
   if (!isValidEmail(to)) throw new Error(`E-mail inválido: ${to}`);
   await getTransporter().sendMail({
@@ -100,7 +100,8 @@ export async function sendEmail({ to, subject, html, replyTo }) {
     to,
     subject,
     html,
-    replyTo: isValidEmail(replyTo) ? replyTo : undefined
+    replyTo: isValidEmail(replyTo) ? replyTo : undefined,
+    attachments
   });
 }
 

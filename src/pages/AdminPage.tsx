@@ -38,6 +38,7 @@ import {
   BarChart3
 } from "lucide-react";
 import { AdminRelatorios } from "@/components/AdminRelatorios";
+import { AdminSistema } from "@/components/AdminSistema";
 import { Calendar } from "@/components/ui/calendar";
 import { Button } from "@/components/ui/button";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
@@ -85,6 +86,7 @@ export function AdminPage() {
   const [password, setPassword] = useState("");
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
+  const [isTech, setIsTech] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState("");
 
@@ -113,14 +115,14 @@ export function AdminPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Navegação por Abas (suporta acesso direto via /admin/relatorios)
-  const [activeTab, setActiveTab] = useState<"agenda" | "reports" | "pricing" | "coupons" | "notifications">(() => {
+  const [activeTab, setActiveTab] = useState<"agenda" | "reports" | "pricing" | "coupons" | "notifications" | "system">(() => {
     if (typeof window !== "undefined" && window.location.pathname.includes("/relatorios")) {
       return "reports";
     }
     return "agenda";
   });
 
-  const handleTabChange = (tab: "agenda" | "reports" | "pricing" | "coupons" | "notifications") => {
+  const handleTabChange = (tab: "agenda" | "reports" | "pricing" | "coupons" | "notifications" | "system") => {
     setActiveTab(tab);
     if (typeof window !== "undefined") {
       const targetPath = tab === "reports" ? "/admin/relatorios" : "/admin";
@@ -164,7 +166,13 @@ export function AdminPage() {
   // e só e-mails cadastrados na tabela admin_users têm acesso aos dados.
   const checkIsAdmin = async (): Promise<boolean> => {
     const { data, error } = await supabase.rpc("is_admin");
-    return !error && data === true;
+    const ok = !error && data === true;
+    if (ok) {
+      // Equipe técnica vê a aba "Sistema & Backup"
+      const { data: role } = await supabase.rpc("admin_role");
+      setIsTech(role === "tecnico");
+    }
+    return ok;
   };
 
   useEffect(() => {
@@ -214,6 +222,7 @@ export function AdminPage() {
   const handleLogout = async () => {
     await supabase.auth.signOut();
     setIsAuthenticated(false);
+    setIsTech(false);
   };
 
   // Carrega todas as informações
@@ -983,6 +992,20 @@ export function AdminPage() {
             <Bell className="w-4 h-4" />
             Notificações & Contatos
           </button>
+
+          {isTech && (
+            <button
+              onClick={() => handleTabChange("system")}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                activeTab === "system"
+                  ? isDarkMode ? "bg-[#D4A72C] text-[#0F2A1F] shadow-md font-bold" : "bg-[#0F2A1F] text-white shadow-md font-bold"
+                  : isDarkMode ? "text-white/70 hover:text-white hover:bg-white/5" : "text-[#58695F] hover:text-[#0F2A1F] hover:bg-black/5"
+              }`}
+            >
+              <Settings className="w-4 h-4" />
+              Sistema & Backup
+            </button>
+          )}
         </div>
       </div>
 
@@ -1007,6 +1030,9 @@ export function AdminPage() {
       )}
 
       <main className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8 space-y-8">
+        {activeTab === "system" && isTech && (
+          <AdminSistema isDarkMode={isDarkMode} showFeedback={showFeedback} />
+        )}
         {activeTab === "reports" && (
           <AdminRelatorios
             requests={requests}
