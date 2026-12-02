@@ -123,11 +123,16 @@ export function SecaoReservas() {
       // Sincroniza pagamentos aprovados do Mercado Pago
       await fetch('/api/mercadopago/sync').catch(() => {});
 
+      // Calendário público: apenas data e status (sem nome, telefone ou e-mail dos clientes).
+      // Pendentes aparecem só enquanto o prazo de 30 minutos para pagar estiver valendo.
+      const loadCalendar = async () => {
+        const viaFn = await supabase.rpc("calendario_publico");
+        if (!viaFn.error) return viaFn;
+        return await supabase.from("public_booking_dates").select("date, status"); // compatibilidade
+      };
       const [resBlocked, resRequests] = await Promise.all([
         supabase.from("blocked_dates").select("date"),
-        // Vista pública: apenas data e status (sem nome, telefone ou e-mail dos clientes).
-        // Pendentes aparecem só enquanto o prazo de 30 minutos para pagar estiver valendo.
-        supabase.from("public_booking_dates").select("date, status"),
+        loadCalendar(),
       ]);
 
       const bList = (resBlocked.data || []).map((d: any) => d.date?.trim()).filter(Boolean);

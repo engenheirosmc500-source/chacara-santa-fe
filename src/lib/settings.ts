@@ -128,15 +128,17 @@ export async function getPricingConfig(): Promise<PricingConfig> {
   if (!isSupabaseConfigured) return fallback;
 
   try {
-    // Vista pública que expõe apenas a tabela de preços (contatos ficam protegidos)
-    const { data } = await supabase
-      .from("public_pricing")
-      .select("pricing_config")
-      .maybeSingle();
+    // Função pública que expõe apenas a tabela de preços (contatos ficam protegidos)
+    const viaFn = await supabase.rpc("precos_publicos");
+    let pricing = !viaFn.error ? viaFn.data : null;
+    if (viaFn.error) {
+      const { data } = await supabase.from("public_pricing").select("pricing_config").maybeSingle(); // compatibilidade
+      pricing = data?.pricing_config ?? null;
+    }
 
-    if (data?.pricing_config) {
-      localStorage.setItem("santafe_pricing", JSON.stringify(data.pricing_config));
-      return data.pricing_config;
+    if (pricing) {
+      localStorage.setItem("santafe_pricing", JSON.stringify(pricing));
+      return pricing;
     }
   } catch (e) {
     console.warn("Fallback to local pricing config:", e);

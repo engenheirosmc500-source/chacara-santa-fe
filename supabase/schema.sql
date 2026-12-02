@@ -134,17 +134,28 @@ AS $$
   );
 $$;
 REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.is_admin() TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
 
--- 9.3 Vistas públicas: o site vê só o necessário (sem nome, telefone ou e-mail de clientes)
-CREATE OR REPLACE VIEW public_booking_dates AS
-  SELECT date, status, hold_until FROM booking_requests
-  WHERE status = 'confirmed' OR (status = 'pending' AND hold_until > NOW());
+-- 9.3 Funções públicas: o site vê só o necessário (sem nome, telefone ou e-mail de clientes)
+CREATE OR REPLACE FUNCTION public.calendario_publico()
+RETURNS TABLE (date TEXT, status TEXT, hold_until TIMESTAMPTZ)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT b.date, b.status, b.hold_until FROM public.booking_requests b
+  WHERE b.status = 'confirmed' OR (b.status = 'pending' AND b.hold_until > NOW());
+$$;
+REVOKE ALL ON FUNCTION public.calendario_publico() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.calendario_publico() TO anon, authenticated;
 
-CREATE OR REPLACE VIEW public_pricing AS
-  SELECT pricing_config FROM system_settings WHERE id = 'general';
+CREATE OR REPLACE FUNCTION public.precos_publicos()
+RETURNS JSONB
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT pricing_config FROM public.system_settings WHERE id = 'general';
+$$;
+REVOKE ALL ON FUNCTION public.precos_publicos() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.precos_publicos() TO anon, authenticated;
 
-GRANT SELECT ON public_booking_dates, public_pricing TO anon, authenticated;
+DROP VIEW IF EXISTS public_booking_dates;
+DROP VIEW IF EXISTS public_pricing;
 
 -- =========================================================================
 -- 10. Políticas de Segurança (RLS)
@@ -175,7 +186,8 @@ CREATE POLICY "admin_gerencia_datas_bloqueadas" ON blocked_dates FOR ALL TO auth
 
 -- Datas pendentes: leitura pública, visitante pode marcar ao iniciar reserva, admin gerencia
 CREATE POLICY "publico_le_datas_pendentes" ON pending_dates FOR SELECT USING (true);
-CREATE POLICY "publico_marca_data_pendente" ON pending_dates FOR INSERT TO anon, authenticated WITH CHECK (true);
+CREATE POLICY "publico_marca_data_pendente" ON pending_dates FOR INSERT TO anon, authenticated
+  WITH CHECK (date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
 CREATE POLICY "admin_gerencia_datas_pendentes" ON pending_dates FOR ALL TO authenticated
   USING (public.is_admin()) WITH CHECK (public.is_admin());
 
@@ -198,7 +210,7 @@ CREATE POLICY "publico_cria_aviso_solicitacao" ON admin_notifications FOR INSERT
 CREATE POLICY "admin_gerencia_notificacoes" ON admin_notifications FOR ALL TO authenticated
   USING (public.is_admin()) WITH CHECK (public.is_admin());
 
--- Configurações (preços e contatos): só admin (o site lê preços pela vista public_pricing)
+-- Configurações (preços e contatos): só admin (o site lê preços pela função precos_publicos)
 CREATE POLICY "admin_gerencia_configuracoes" ON system_settings FOR ALL TO authenticated
   USING (public.is_admin()) WITH CHECK (public.is_admin());
 
@@ -218,7 +230,7 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS
   );
 $$;
 REVOKE ALL ON FUNCTION public.is_tech() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.is_tech() TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.is_tech() TO authenticated;
 
 -- Papel do usuário logado (o painel usa para mostrar ou esconder a aba técnica)
 CREATE OR REPLACE FUNCTION public.admin_role()
