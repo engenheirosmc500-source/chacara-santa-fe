@@ -4,7 +4,7 @@ import { getSupabaseEnv } from './notifications.js';
  * Papel do usuário logado no painel ('admin' | 'tecnico'), ou null se não for administrador.
  * O navegador envia o token da sessão do Supabase em "Authorization: Bearer <token>".
  */
-export async function getAdminRole(req) {
+export async function getAdminInfo(req) {
   const { supabaseUrl, supabaseKey } = getSupabaseEnv();
   const token = String(req.headers?.authorization || '').replace(/^Bearer\s+/i, '');
   if (!token || !supabaseUrl || !supabaseKey) return null;
@@ -22,11 +22,15 @@ export async function getAdminRole(req) {
     );
     const rows = await adminRes.json().catch(() => []);
     if (!Array.isArray(rows) || rows.length === 0) return null;
-    return rows[0].role || 'admin';
+    return { email, role: rows[0].role || 'admin' };
   } catch (e) {
     console.error('Erro ao verificar administrador:', e);
     return null;
   }
+}
+
+export async function getAdminRole(req) {
+  return (await getAdminInfo(req))?.role ?? null;
 }
 
 export async function isAdminRequest(req) {

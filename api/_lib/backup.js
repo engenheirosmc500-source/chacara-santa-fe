@@ -135,6 +135,32 @@ export async function listBackupLog(limit = 15) {
   return r.ok ? r.json() : [];
 }
 
+// ---------- Pausa do backup automático ----------
+// O estado é o último evento "pausado"/"retomado" do histórico (não precisa de tabela nova).
+
+export async function getAutoBackupState() {
+  const { supabaseUrl } = getSupabaseEnv();
+  const r = await fetch(
+    `${supabaseUrl}/rest/v1/backup_log?kind=in.(pausado,retomado)&select=kind,created_at,details&order=created_at.desc&limit=1`,
+    { headers: headers() }
+  );
+  const rows = r.ok ? await r.json().catch(() => []) : [];
+  const last = Array.isArray(rows) ? rows[0] : null;
+  return { paused: last?.kind === 'pausado', since: last?.created_at || null, by: last?.details || null };
+}
+
+export async function setAutoBackupPaused(paused, byEmail) {
+  await logBackup({
+    kind: paused ? 'pausado' : 'retomado',
+    ok: true,
+    total_rows: null,
+    size_bytes: null,
+    destinations: null,
+    details: byEmail ? `por ${byEmail}` : null
+  });
+  return getAutoBackupState();
+}
+
 // ---------- Google Drive (opcional; ativa quando as variáveis existirem) ----------
 
 export function isDriveConfigured() {

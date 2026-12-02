@@ -11,7 +11,9 @@ import {
   XCircle,
   Clock,
   HardDrive,
-  Mail
+  Mail,
+  PauseCircle,
+  PlayCircle
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/lib/supabase";
@@ -43,7 +45,13 @@ interface BackupLogItem {
 interface SistemaData {
   usage: UsageInfo;
   log: BackupLogItem[];
-  config: { email: boolean; drive: boolean; cron: boolean; recipients: string[] };
+  config: {
+    email: boolean;
+    drive: boolean;
+    cron: boolean;
+    recipients: string[];
+    auto: { paused: boolean; since: string | null; by: string | null };
+  };
 }
 
 interface BackupFile {
@@ -68,7 +76,9 @@ const TABLE_LABELS: Record<string, string> = {
 const KIND_LABELS: Record<string, string> = {
   automatico: "Automático (madrugada)",
   manual: "Manual",
-  restauracao: "Restauração"
+  restauracao: "Restauração",
+  pausado: "Backup automático pausado",
+  retomado: "Backup automático retomado"
 };
 
 function formatBytes(b: number | null | undefined) {
@@ -94,6 +104,7 @@ export function AdminSistema({ isDarkMode, showFeedback }: AdminSistemaProps) {
   const [isDownloading, setIsDownloading] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
+  const [isTogglingPause, setIsTogglingPause] = useState(false);
   const [restoreFile, setRestoreFile] = useState<{ name: string; backup: BackupFile } | null>(null);
   const [restoreConfirm, setRestoreConfirm] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -166,6 +177,23 @@ export function AdminSistema({ isDarkMode, showFeedback }: AdminSistemaProps) {
     }
   };
 
+  const handleTogglePause = async () => {
+    const pause = !info?.config.auto.paused;
+    if (pause && !window.confirm("Pausar o backup automático da madrugada? Os backups manuais continuam funcionando.")) return;
+    setIsTogglingPause(true);
+    try {
+      const res = await fetch(`/api/sistema?acao=${pause ? "pausar" : "retomar"}`, { method: "POST", headers: await authHeader() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Não foi possível alterar o backup automático.");
+      showFeedback(pause ? "Backup automático pausado." : "Backup automático retomado. Próxima cópia às 03:00.");
+      load();
+    } catch (e: any) {
+      showFeedback(e.message, "error");
+    } finally {
+      setIsTogglingPause(false);
+    }
+  };
+
   const handleFileChosen = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     setRestoreConfirm(false);
@@ -210,6 +238,7 @@ export function AdminSistema({ isDarkMode, showFeedback }: AdminSistemaProps) {
   const pct = usage ? Math.min(100, usage.percent) : 0;
   const barColor = pct >= 80 ? "bg-red-500" : pct >= 60 ? "bg-[#D4A72C]" : "bg-emerald-500";
   const lastAuto = info?.log.find((l) => l.kind === "automatico");
+  const paused = Boolean(info?.config.auto?.paused);
 
   return (
     <div className="space-y-8 animate-in fade-in duration-200">
@@ -319,12 +348,34 @@ export function AdminSistema({ isDarkMode, showFeedback }: AdminSistemaProps) {
             </div>
             <p className={`text-xs mt-2 ${muted}`}>Todo dia às 03:00 (Brasília).</p>
             <p className="text-xs mt-1 flex items-center gap-1">
-              {info?.config.cron ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <XCircle className="w-3.5 h-3.5 text-red-400" />}
-              {info?.config.cron ? "Agendamento ativo" : "Falta configurar CRON_SECRET"}
+              {!info?.config.cron ? (
+                <><XCircle className="w-3.5 h-3.5 text-red-400" /> Falta configurar CRON_SECRET</>
+              ) : paused ? (
+                <><PauseCircle className="w-3.5 h-3.5 text-[#D4A72C]" /> Pausado</>
+              ) : (
+                <><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> Ativo</>
+              )}
             </p>
+            {paused && info?.config.auto.since && (
+              <p className={`text-xs mt-1 ${muted}`}>
+                Desde {formatDateTime(info.config.auto.since)} {info.config.auto.by || ""}
+              </p>
+            )}
             <p className={`text-xs mt-1 ${muted}`}>
               Último: {lastAuto ? `${formatDateTime(lastAuto.created_at)} ${lastAuto.ok ? "✓" : "✗"}` : "ainda não executado"}
             </p>
+            <button
+              onClick={handleTogglePause}
+              disabled={isTogglingPause || !info}
+              className={`mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors disabled:opacity-50 ${
+                paused
+                  ? "bg-emerald-600 text-white hover:bg-emerald-500"
+                  : isDarkMode ? "bg-white/10 text-white hover:bg-white/20" : "bg-[#0F2A1F]/10 text-[#0F2A1F] hover:bg-[#0F2A1F]/20"
+              }`}
+            >
+              {isTogglingPause ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : paused ? <PlayCircle className="w-3.5 h-3.5" /> : <PauseCircle className="w-3.5 h-3.5" />}
+              {paused ? "Retomar backup automático" : "Pausar backup automático"}
+            </button>
           </div>
           <div className={`p-4 rounded-2xl border ${inner}`}>
             <div className="flex items-center gap-2 text-sm font-semibold">
@@ -358,6 +409,10 @@ export function AdminSistema({ isDarkMode, showFeedback }: AdminSistemaProps) {
             Enviar Backup para a Nuvem Agora
           </Button>
         </div>
+        <p className={`text-xs mt-3 ${muted}`}>
+          O arquivo baixado (.json) fica no seu computador e pode ser importado a qualquer momento em <strong>Restaurar Backup</strong>, logo abaixo.
+          Os backups recebidos por e-mail funcionam da mesma forma.
+        </p>
       </div>
 
       {/* Restauração */}

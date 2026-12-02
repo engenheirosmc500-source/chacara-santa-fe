@@ -1,7 +1,7 @@
-import { isTechRequest } from './_lib/auth.js';
+import { getAdminInfo } from './_lib/auth.js';
 import {
   buildBackup, backupFilename, restoreBackup, getUsage, logBackup, listBackupLog,
-  runCloudBackup, alertIfStorageHigh, isDriveConfigured
+  runCloudBackup, alertIfStorageHigh, isDriveConfigured, getAutoBackupState, setAutoBackupPaused
 } from './_lib/backup.js';
 import { isEmailConfigured } from './_lib/notifications.js';
 
@@ -10,6 +10,8 @@ import { isEmailConfigured } from './_lib/notifications.js';
 //   GET  /api/sistema?acao=baixar      -> baixa o backup completo em JSON (técnico)
 //   POST /api/sistema?acao=enviar      -> envia um backup para a nuvem agora (técnico)
 //   POST /api/sistema?acao=restaurar   -> restaura um backup enviado no corpo (técnico)
+//   POST /api/sistema?acao=pausar      -> pausa o backup automático (técnico)
+//   POST /api/sistema?acao=retomar     -> retoma o backup automático (técnico)
 //   GET  /api/sistema                  -> agendamento diário (Vercel Cron, com CRON_SECRET)
 export default async function handler(req, res) {
   const acao = String(req.query?.acao || '');
@@ -22,18 +24,27 @@ export default async function handler(req, res) {
       if (!secret || auth !== `Bearer ${secret}`) {
         return res.status(401).json({ error: 'Não autorizado' });
       }
-      const result = await runCloudBackup('automatico');
       const usage = await alertIfStorageHigh();
+      const state = await getAutoBackupState();
+      if (state.paused) {
+        return res.status(200).json({ skipped: true, reason: 'backup automático pausado', storage_percent: usage?.percent ?? null });
+      }
+      const result = await runCloudBackup('automatico');
       return res.status(200).json({ ...result, storage_percent: usage?.percent ?? null });
     }
 
     // ---- Demais ações: somente a equipe técnica ----
-    if (!(await isTechRequest(req))) {
+    const admin = await getAdminInfo(req);
+    if (admin?.role !== 'tecnico') {
       return res.status(403).json({ error: 'Acesso restrito à equipe técnica da plataforma.' });
     }
 
+    if ((acao === 'pausar' || acao === 'retomar') && req.method === 'POST') {
+      return res.status(200).json(await setAutoBackupPaused(acao === 'pausar', admin.email));
+    }
+
     if (acao === 'uso' && req.method === 'GET') {
-      const [usage, log] = await Promise.all([getUsage(), listBackupLog(15)]);
+      const [usage, log, auto] = await Promise.all([getUsage(), listBackupLog(15), getAutoBackupState()]);
       return res.status(200).json({
         usage,
         log,
@@ -41,6 +52,7 @@ export default async function handler(req, res) {
           email: isEmailConfigured(),
           drive: isDriveConfigured(),
           cron: Boolean(process.env.CRON_SECRET),
+          auto,
           recipients: String(process.env.BACKUP_EMAIL || process.env.GMAIL_USER || '')
             .split(',').map((e) => e.trim()).filter(Boolean)
         }
