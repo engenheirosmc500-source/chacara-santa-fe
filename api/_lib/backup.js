@@ -2,6 +2,34 @@
 // Tudo roda no servidor com a service_role (nunca no navegador).
 import { getSupabaseEnv, sendEmail, isEmailConfigured, createAdminNotification } from './notifications.js';
 
+/** E-mails da equipe técnica (administradores com papel 'tecnico'); se não houver, usa BACKUP_EMAIL. */
+export async function getTechEmails() {
+  const { supabaseUrl } = getSupabaseEnv();
+  try {
+    const r = await fetch(`${supabaseUrl}/rest/v1/admin_users?role=eq.tecnico&select=email`, { headers: headers() });
+    const rows = r.ok ? await r.json() : [];
+    const emails = (Array.isArray(rows) ? rows : []).map((x) => x.email).filter(Boolean);
+    if (emails.length) return emails;
+  } catch (e) {
+    console.error('Erro ao buscar e-mails da equipe técnica:', e);
+  }
+  return String(process.env.BACKUP_EMAIL || '').split(',').map((e) => e.trim()).filter(Boolean);
+}
+
+/** Aviso só para a equipe técnica: sininho da conta técnica + e-mail técnico. */
+export async function notifyTech(title, message) {
+  await createAdminNotification({ title, message, type: 'system', audience: 'tecnico' });
+  if (!isEmailConfigured()) return;
+  for (const to of await getTechEmails()) {
+    await sendEmail({
+      to,
+      subject: `${title} · Chácara Santa Fé`,
+      html: `<div style="font-family:Arial,sans-serif;color:#0F2A1F"><h2 style="margin:0 0 8px">${title}</h2><p style="line-height:1.6">${message}</p>
+             <p style="color:#777;font-size:12px">Aviso automático para a equipe técnica (Painel &gt; Sistema &amp; Backup).</p></div>`
+    }).catch((e) => console.error('Erro ao enviar aviso técnico:', e));
+  }
+}
+
 // Tabelas incluídas no backup e a coluna usada para identificar cada linha na restauração
 export const TABLES = [
   { name: 'booking_requests', key: 'id' },
@@ -253,25 +281,20 @@ export async function runCloudBackup(kind = 'automatico') {
   });
 
   if (!ok) {
-    await createAdminNotification({
-      title: '⚠️ Backup automático falhou',
-      message: `O backup da plataforma não foi enviado. ${errors.join(' | ')}`,
-      type: 'system'
-    });
+    await notifyTech('⚠️ Backup automático falhou', `O backup da plataforma não foi enviado. ${errors.join(' | ')}`);
   }
   return { ok, sent, errors, total_rows: backup.total_rows, size_bytes: Buffer.byteLength(content), filename };
 }
 
-/** Avisa no sininho quando o banco passar de 80% do limite (no máximo uma vez por dia, pelo agendamento). */
+/** Avisa a equipe técnica (sininho técnico + e-mail) quando o banco passar de 80% do limite (uma vez por dia, pelo agendamento). */
 export async function alertIfStorageHigh() {
   try {
     const u = await getUsage();
     if (u.percent >= 80) {
-      await createAdminNotification({
-        title: '⚠️ Armazenamento do banco quase cheio',
-        message: `O banco de dados está com ${u.percent}% do limite usado (${(u.used_bytes / 1048576).toFixed(1)} MB de ${(u.limit_bytes / 1048576).toFixed(0)} MB). Fale com a equipe técnica.`,
-        type: 'system'
-      });
+      await notifyTech(
+        '⚠️ Armazenamento do banco quase cheio',
+        `O banco de dados está com ${u.percent}% do limite usado (${(u.used_bytes / 1048576).toFixed(1)} MB de ${(u.limit_bytes / 1048576).toFixed(0)} MB). Avalie arquivar dados antigos ou migrar para o plano pago do Supabase.`
+      );
     }
     return u;
   } catch (e) {

@@ -274,7 +274,7 @@ export function AdminSistema({ isDarkMode, showFeedback }: AdminSistemaProps) {
           Armazenamento do Banco de Dados
         </h3>
         <p className={`text-xs mb-6 ${muted}`}>
-          Limite do plano gratuito do Supabase. Acima de 80%, o proprietário e a gerente recebem um aviso no sininho.
+          Limite do plano gratuito do Supabase. Acima de 80%, a equipe técnica recebe um aviso no sininho e por e-mail (o proprietário e a gerente não são avisados).
         </p>
 
         {usage ? (

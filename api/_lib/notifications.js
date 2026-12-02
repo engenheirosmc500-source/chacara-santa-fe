@@ -126,13 +126,14 @@ export async function sendWhatsApp(rawNumber, text) {
 
 // ---------- Sininho ----------
 
-export async function createAdminNotification({ title, message, type = 'system', booking_id = null }) {
+// audience: 'todos' (proprietário, gerente e técnico) ou 'tecnico' (só a equipe técnica)
+export async function createAdminNotification({ title, message, type = 'system', booking_id = null, audience = 'todos' }) {
   const { supabaseUrl, supabaseKey } = getSupabaseEnv();
   if (!supabaseUrl || !supabaseKey) return;
   await fetch(`${supabaseUrl}/rest/v1/admin_notifications`, {
     method: 'POST',
     headers: { ...supabaseHeaders(supabaseKey), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title, message, type, booking_id, is_read: false })
+    body: JSON.stringify({ title, message, type, booking_id, is_read: false, ...(audience !== 'todos' ? { audience } : {}) })
   }).catch((e) => console.error('Erro ao criar notificação no sininho:', e));
 }
 
